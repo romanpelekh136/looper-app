@@ -4,6 +4,8 @@ import {
   normalizeLoopBounds,
   nudgeLoopEnd,
   nudgeLoopStart,
+  setLoopEndAt,
+  setLoopStartAt,
   validateLoopBounds,
 } from '../loopBounds';
 
@@ -90,6 +92,41 @@ describe('nudgeLoopStart and nudgeLoopEnd', () => {
     expect(nudgeLoopEnd({ startSec: 10, endSec: 10.7 }, -0.5, 60)).toEqual({
       startSec: 10,
       endSec: 10.5,
+    });
+  });
+});
+
+describe('setLoopStartAt and setLoopEndAt', () => {
+  it('updates A or B directly when remaining gap is >= 0.5s', () => {
+    expect(setLoopStartAt({ startSec: 5, endSec: 30 }, 12.34, 60)).toEqual({
+      startSec: 12.3,
+      endSec: 30,
+    });
+    expect(setLoopEndAt({ startSec: 5, endSec: 30 }, 22.86, 60)).toEqual({
+      startSec: 5,
+      endSec: 22.9,
+    });
+  });
+
+  it('expands B to track end when Set A is placed past current B', () => {
+    expect(setLoopStartAt({ startSec: 5, endSec: 20 }, 35, 60)).toEqual({
+      startSec: 35,
+      endSec: 60,
+    });
+    expect(setLoopStartAt({ startSec: 5, endSec: 20 }, 59.8, 60)).toEqual({
+      startSec: 59.5,
+      endSec: 60,
+    });
+  });
+
+  it('resets A to 0 when Set B is placed before current A', () => {
+    expect(setLoopEndAt({ startSec: 30, endSec: 50 }, 15, 60)).toEqual({
+      startSec: 0,
+      endSec: 15,
+    });
+    expect(setLoopEndAt({ startSec: 30, endSec: 50 }, 0.2, 60)).toEqual({
+      startSec: 0,
+      endSec: 0.5,
     });
   });
 });

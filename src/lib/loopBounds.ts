@@ -140,3 +140,67 @@ export function nudgeLoopEnd(
 
   return { startSec: normalized.startSec, endSec: nextEnd };
 }
+
+/**
+ * Sets loop start (A) to an explicit timestamp (e.g. "Set A" at current playhead).
+ * If targetSec is past or too close to the current B, expands B to the end of the track
+ * instead of clamping A back to the old B.
+ */
+export function setLoopStartAt(
+  bounds: LoopBounds,
+  targetSec: number,
+  durationSec: number,
+): LoopBounds {
+  const normalized = normalizeLoopBounds(
+    bounds.startSec,
+    bounds.endSec,
+    durationSec,
+  );
+  const safeDuration = roundToTenth(Math.max(0, durationSec));
+  if (safeDuration <= 0) {
+    return { startSec: 0, endSec: 0 };
+  }
+
+  const minGap = effectiveMinGap(safeDuration);
+  const maxStart = Math.max(0, roundToTenth(safeDuration - minGap));
+  const raw = Number.isFinite(targetSec) ? targetSec : 0;
+  const nextStart = roundToTenth(Math.min(Math.max(raw, 0), maxStart));
+
+  if (roundToTenth(normalized.endSec - nextStart) >= minGap) {
+    return { startSec: nextStart, endSec: normalized.endSec };
+  }
+
+  return { startSec: nextStart, endSec: safeDuration };
+}
+
+/**
+ * Sets loop end (B) to an explicit timestamp (e.g. "Set B" at current playhead).
+ * If targetSec is before or too close to the current A, resets A to 0
+ * instead of clamping B forward to the old A.
+ */
+export function setLoopEndAt(
+  bounds: LoopBounds,
+  targetSec: number,
+  durationSec: number,
+): LoopBounds {
+  const normalized = normalizeLoopBounds(
+    bounds.startSec,
+    bounds.endSec,
+    durationSec,
+  );
+  const safeDuration = roundToTenth(Math.max(0, durationSec));
+  if (safeDuration <= 0) {
+    return { startSec: 0, endSec: 0 };
+  }
+
+  const minGap = effectiveMinGap(safeDuration);
+  const minEnd = Math.min(safeDuration, minGap);
+  const raw = Number.isFinite(targetSec) ? targetSec : safeDuration;
+  const nextEnd = roundToTenth(Math.min(Math.max(raw, minEnd), safeDuration));
+
+  if (roundToTenth(nextEnd - normalized.startSec) >= minGap) {
+    return { startSec: normalized.startSec, endSec: nextEnd };
+  }
+
+  return { startSec: 0, endSec: nextEnd };
+}

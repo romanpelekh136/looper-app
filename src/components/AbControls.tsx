@@ -1,8 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Magnet, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  Magnet,
+  Repeat,
+  RotateCcw,
+  SkipBack,
+  SlidersHorizontal,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import {
   nudgeLoopEnd,
   nudgeLoopStart,
+  setLoopEndAt,
+  setLoopStartAt,
   type LoopBounds,
 } from '../lib/loopBounds';
 import { formatTime, parseTimeInput, roundToTenth } from '../lib/time';
@@ -37,6 +47,8 @@ export interface AbControlsProps {
   videoKey?: string | null;
   focusRangeSeq?: number;
   onBoundsChange: (next: LoopBounds) => void;
+  onToggleLoop: () => void;
+  onJumpToA: () => void;
   onResetBounds: () => void;
   onSeek: (sec: number) => void;
 }
@@ -44,26 +56,31 @@ export interface AbControlsProps {
 const NUDGE_STEPS = [-0.5, -0.1, 0.1, 0.5];
 const SNAP_THRESHOLD_PX = 10;
 
-interface BoundInlineEditorProps {
-  tag: 'In (A)' | 'Out (B)';
+interface BoundPillProps {
+  kind: 'a' | 'b';
   valueSec: number;
   currentTime: number;
   disabled: boolean;
-  onCommit: (sec: number) => void;
+  onSetHere: (sec: number) => void;
+  onCommitTime: (sec: number) => void;
   onNudge: (deltaSec: number) => void;
 }
 
-function BoundInlineEditor({
-  tag,
+function BoundPill({
+  kind,
   valueSec,
   currentTime,
   disabled,
-  onCommit,
+  onSetHere,
+  onCommitTime,
   onNudge,
-}: BoundInlineEditorProps) {
+}: BoundPillProps) {
   const [text, setText] = useState(formatTime(valueSec));
   const [isEditing, setIsEditing] = useState(false);
   const [isInvalid, setIsInvalid] = useState(false);
+
+  const label = kind === 'a' ? 'A' : 'B';
+  const roleLabel = kind === 'a' ? 'Start (A)' : 'End (B)';
 
   useEffect(() => {
     if (!isEditing) {
@@ -80,18 +97,34 @@ function BoundInlineEditor({
     }
     setIsInvalid(false);
     setIsEditing(false);
-    onCommit(parsed);
+    onCommitTime(parsed);
   };
 
   return (
-    <div className="bound-inline-group">
-      <span className="bound-tag mono-num">{tag}</span>
+    <div className={`bound-pill is-${kind}`}>
+      <button
+        type="button"
+        className={`bound-set-btn is-${kind}`}
+        disabled={disabled}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onSetHere(roundToTenth(currentTime));
+        }}
+        title={`Set ${roleLabel} to current playhead (${formatTime(currentTime)})`}
+      >
+        <span className={`bound-badge is-${kind}`}>{label}</span>
+        <span>Set {label}</span>
+      </button>
+
       <input
         type="text"
-        className={`studio-input time-code-input mono-num ${isInvalid ? 'is-invalid' : ''}`}
+        className={`bound-time-input mono-num ${isInvalid ? 'is-invalid' : ''}`}
         value={text}
         disabled={disabled}
-        onFocus={() => setIsEditing(true)}
+        onFocus={(e) => {
+          setIsEditing(true);
+          e.currentTarget.select();
+        }}
         onChange={(e) => {
           setText(e.target.value);
           setIsInvalid(false);
@@ -100,7 +133,7 @@ function BoundInlineEditor({
           if (isEditing) {
             const parsed = parseTimeInput(text);
             if (parsed !== null) {
-              onCommit(parsed);
+              onCommitTime(parsed);
             } else {
               setText(formatTime(valueSec));
             }
@@ -112,46 +145,22 @@ function BoundInlineEditor({
           if (e.key === 'Enter') {
             e.preventDefault();
             commitText();
+            (e.target as HTMLInputElement).blur();
           } else if (e.key === 'Escape') {
             setText(formatTime(valueSec));
             setIsEditing(false);
             setIsInvalid(false);
             (e.target as HTMLInputElement).blur();
+          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            const step = e.shiftKey ? 0.5 : 0.1;
+            onNudge(e.key === 'ArrowUp' ? step : -step);
           }
         }}
         placeholder="01:23.5"
-        aria-label={tag}
+        aria-label={`${roleLabel} time`}
+        title={`Edit ${roleLabel} time (mm:ss.d or seconds; ↑/↓ to nudge)`}
       />
-
-      <button
-        type="button"
-        className="micro-btn"
-        disabled={disabled}
-        onClick={(e) => {
-          e.currentTarget.blur();
-          onCommit(roundToTenth(currentTime));
-        }}
-        title="Set to current playhead position"
-      >
-        Here
-      </button>
-
-      <div className="nudge-strip">
-        {NUDGE_STEPS.map((delta) => (
-          <button
-            key={delta}
-            type="button"
-            className="micro-btn mono-num"
-            disabled={disabled}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onNudge(delta);
-            }}
-          >
-            {delta > 0 ? `+${delta}` : `${delta}`}
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
@@ -170,12 +179,15 @@ export function AbControls({
   videoKey = null,
   focusRangeSeq = 0,
   onBoundsChange,
+  onToggleLoop,
+  onJumpToA,
   onResetBounds,
   onSeek,
 }: AbControlsProps) {
   const railRef = useRef<HTMLDivElement>(null);
   const clipBarRef = useRef<HTMLDivElement>(null);
   const overviewRef = useRef<HTMLDivElement>(null);
+  const fineTuneRef = useRef<HTMLDivElement>(null);
   const dragTargetRef = useRef<DragTarget>(null);
   const overviewDragRef = useRef<{
     startClientX: number;
@@ -187,6 +199,7 @@ export function AbControls({
   const [railWidthPx, setRailWidthPx] = useState(800);
   const [trackHeightPx, setTrackHeightPx] = useState(54);
   const [magnetEnabled, setMagnetEnabled] = useState(true);
+  const [fineTuneOpen, setFineTuneOpen] = useState(false);
   const [snapGuideSec, setSnapGuideSec] = useState<number | null>(null);
   const [viewport, setViewport] = useState<TimelineViewport>(() =>
     createFullViewport(durationSec),
@@ -234,6 +247,30 @@ export function AbControls({
       ensureRangeVisible(prev, durationSec, bounds.startSec, bounds.endSec),
     );
   }, [focusRangeSeq, durationSec, bounds.startSec, bounds.endSec]);
+
+  // Close Fine-tune floating popover on outside click or Escape
+  useEffect(() => {
+    if (!fineTuneOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        fineTuneRef.current &&
+        !fineTuneRef.current.contains(e.target as Node)
+      ) {
+        setFineTuneOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFineTuneOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [fineTuneOpen]);
 
   // Measure rail width and waveform clip bar height cleanly
   useEffect(() => {
@@ -470,6 +507,10 @@ export function AbControls({
   const snapPct =
     snapGuideSec !== null ? secToViewportPct(snapGuideSec, viewport) : null;
   const loopLen = roundToTenth(Math.max(0, bounds.endSec - bounds.startSec));
+  const isFullRange =
+    durationSec > 0 &&
+    bounds.startSec <= 0.05 &&
+    Math.abs(bounds.endSec - roundToTenth(durationSec)) <= 0.15;
 
   const overviewThumbLeftPct = (viewport.viewStartSec / safeDur) * 100;
   const overviewThumbWidthPct = Math.min(
@@ -481,49 +522,77 @@ export function AbControls({
     0,
     ((bounds.endSec - bounds.startSec) / safeDur) * 100,
   );
-  const overviewPlayheadPct = Math.min(100, Math.max(0, (currentTime / safeDur) * 100));
+  const overviewPlayheadPct = Math.min(
+    100,
+    Math.max(0, (currentTime / safeDur) * 100),
+  );
 
   return (
     <section className="timeline-dock">
-      <div className="timeline-toolbar">
-        <div className="timeline-toolbar-left">
+      {/* Primary A-B Loop Bar: fixed-width zero-shift Win2K controls */}
+      <div className="loop-control-bar">
+        <div className="loop-bar-group">
           <button
             type="button"
-            className={`studio-btn ${magnetEnabled ? 'is-active' : ''}`}
+            className={`studio-btn loop-toggle-btn ${loopEnabled ? 'is-on' : ''}`}
+            disabled={disabled}
             onClick={(e) => {
               e.currentTarget.blur();
-              setMagnetEnabled((prev) => !prev);
+              onToggleLoop();
             }}
-            title="Magnetic snapping (hold Alt while dragging to bypass)"
+            title="Toggle A-B loop"
+            aria-pressed={loopEnabled}
           >
-            <Magnet size={13} />
-            <span>Magnet</span>
+            <Repeat size={12} />
+            <span>{loopEnabled ? 'Loop: ON' : 'Loop: OFF'}</span>
           </button>
 
-          <BoundInlineEditor
-            tag="In (A)"
+          <button
+            type="button"
+            className="studio-btn loop-jump-btn"
+            disabled={disabled}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onJumpToA();
+            }}
+            title="Jump playhead to point A"
+          >
+            <SkipBack size={12} />
+            <span>To A</span>
+          </button>
+        </div>
+
+        <div className="loop-bounds-center">
+          <BoundPill
+            kind="a"
             valueSec={bounds.startSec}
             currentTime={currentTime}
             disabled={disabled}
-            onCommit={(sec) =>
-              onBoundsChange(
-                nudgeLoopStart(bounds, sec - bounds.startSec, durationSec),
-              )
+            onSetHere={(sec) =>
+              onBoundsChange(setLoopStartAt(bounds, sec, durationSec))
+            }
+            onCommitTime={(sec) =>
+              onBoundsChange(setLoopStartAt(bounds, sec, durationSec))
             }
             onNudge={(delta) =>
               onBoundsChange(nudgeLoopStart(bounds, delta, durationSec))
             }
           />
 
-          <BoundInlineEditor
-            tag="Out (B)"
+          <span className="loop-length-pill mono-num" title="Selected loop duration">
+            {loopLen.toFixed(1)}s
+          </span>
+
+          <BoundPill
+            kind="b"
             valueSec={bounds.endSec}
             currentTime={currentTime}
             disabled={disabled}
-            onCommit={(sec) =>
-              onBoundsChange(
-                nudgeLoopEnd(bounds, sec - bounds.endSec, durationSec),
-              )
+            onSetHere={(sec) =>
+              onBoundsChange(setLoopEndAt(bounds, sec, durationSec))
+            }
+            onCommitTime={(sec) =>
+              onBoundsChange(setLoopEndAt(bounds, sec, durationSec))
             }
             onNudge={(delta) =>
               onBoundsChange(nudgeLoopEnd(bounds, delta, durationSec))
@@ -531,7 +600,108 @@ export function AbControls({
           />
         </div>
 
-        <div className="timeline-toolbar-right">
+        <div className="loop-bar-group">
+          <div ref={fineTuneRef} className="popover-anchor">
+            <button
+              type="button"
+              className={`studio-btn loop-fine-btn ${fineTuneOpen ? 'is-on' : ''}`}
+              disabled={disabled}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setFineTuneOpen((prev) => !prev);
+              }}
+              aria-expanded={fineTuneOpen}
+              title="Open ±0.1s / ±0.5s fine-tune popover"
+            >
+              <SlidersHorizontal size={12} />
+              <span>Fine-tune</span>
+            </button>
+
+            {fineTuneOpen && (
+              <div
+                className="finetune-popover"
+                role="dialog"
+                aria-label="Fine-tune A and B bounds"
+              >
+                <div className="finetune-popover-row">
+                  <span className="bound-badge is-a">A</span>
+                  <div className="nudge-strip">
+                    {NUDGE_STEPS.map((delta) => (
+                      <button
+                        key={`a-${delta}`}
+                        type="button"
+                        className="micro-btn mono-num"
+                        disabled={disabled}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onBoundsChange(nudgeLoopStart(bounds, delta, durationSec));
+                        }}
+                      >
+                        {delta > 0 ? `+${delta}s` : `${delta}s`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="finetune-popover-row">
+                  <span className="bound-badge is-b">B</span>
+                  <div className="nudge-strip">
+                    {NUDGE_STEPS.map((delta) => (
+                      <button
+                        key={`b-${delta}`}
+                        type="button"
+                        className="micro-btn mono-num"
+                        disabled={disabled}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onBoundsChange(nudgeLoopEnd(bounds, delta, durationSec));
+                        }}
+                      >
+                        {delta > 0 ? `+${delta}s` : `${delta}s`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="studio-btn loop-reset-btn"
+            disabled={disabled || isFullRange}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onResetBounds();
+            }}
+            title="Reset A and B to full track"
+          >
+            <RotateCcw size={12} />
+            <span>Reset</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Quiet Timeline Sub-Header: shortcuts hint + Snap & Zoom */}
+      <div className="timeline-subbar">
+        <span className="timeline-hint mono-num">
+          Timeline: Click to seek · Drag A / B markers · Ctrl + Scroll to zoom
+        </span>
+
+        <div className="timeline-subbar-tools">
+          <button
+            type="button"
+            className={`micro-btn snap-toggle-btn ${magnetEnabled ? 'is-on' : ''}`}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setMagnetEnabled((prev) => !prev);
+            }}
+            title="Magnetic snapping (hold Alt while dragging to bypass)"
+          >
+            <Magnet size={11} />
+            <span>{magnetEnabled ? 'Snap: ON' : 'Snap: OFF'}</span>
+          </button>
+
           <div className="timeline-zoom-group">
             <button
               type="button"
@@ -546,7 +716,7 @@ export function AbControls({
               title="Zoom out"
               aria-label="Zoom out timeline"
             >
-              <ZoomOut size={12} />
+              <ZoomOut size={11} />
             </button>
 
             <button
@@ -575,26 +745,9 @@ export function AbControls({
               title="Zoom in"
               aria-label="Zoom in timeline"
             >
-              <ZoomIn size={12} />
+              <ZoomIn size={11} />
             </button>
           </div>
-
-          <span className="mono-num loop-duration-label">
-            Length: {loopLen.toFixed(1)} s
-          </span>
-          <button
-            type="button"
-            className="studio-btn"
-            disabled={disabled}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onResetBounds();
-            }}
-            title="Reset In / Out to full track"
-          >
-            <RotateCcw size={13} />
-            <span>Reset</span>
-          </button>
         </div>
       </div>
 
@@ -675,34 +828,36 @@ export function AbControls({
           {startPct >= -1 && startPct <= 101 && (
             <button
               type="button"
-              className="bracket-handle handle-in"
+              className="bound-handle handle-in"
               style={{ left: `${startPct}%` }}
               disabled={disabled}
               onPointerDown={(e) => startDrag('a', e)}
               onPointerMove={moveDrag}
               onPointerUp={endDrag}
               onPointerCancel={endDrag}
-              title={`In (A): ${formatTime(bounds.startSec)}`}
-              aria-label="Marker A (In)"
+              title={`Start (A): ${formatTime(bounds.startSec)} (drag to move)`}
+              aria-label="Marker A (Start)"
             >
-              <span className="bracket-glyph">[</span>
+              <span className="bound-handle-line" />
+              <span className="bound-handle-flag">A</span>
             </button>
           )}
 
           {endPct >= -1 && endPct <= 101 && (
             <button
               type="button"
-              className="bracket-handle handle-out"
+              className="bound-handle handle-out"
               style={{ left: `${endPct}%` }}
               disabled={disabled}
               onPointerDown={(e) => startDrag('b', e)}
               onPointerMove={moveDrag}
               onPointerUp={endDrag}
               onPointerCancel={endDrag}
-              title={`Out (B): ${formatTime(bounds.endSec)}`}
-              aria-label="Marker B (Out)"
+              title={`End (B): ${formatTime(bounds.endSec)} (drag to move)`}
+              aria-label="Marker B (End)"
             >
-              <span className="bracket-glyph">]</span>
+              <span className="bound-handle-line" />
+              <span className="bound-handle-flag">B</span>
             </button>
           )}
         </div>

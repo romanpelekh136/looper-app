@@ -21,6 +21,7 @@ import {
   saveSettings,
   updateYtdlp,
 } from './lib/api';
+import { resolvePlaybackShortcut } from './lib/keyboard';
 import { findSongByYoutubeId, getSongLoopEdges } from './lib/library';
 import { normalizeLoopBounds, type LoopBounds } from './lib/loopBounds';
 import { canonicalYouTubeUrl, parseYouTubeUrl } from './lib/youtube';
@@ -184,6 +185,7 @@ export function App() {
   const {
     jumpToA,
     seekTo,
+    seekBy,
     togglePlay: handleTogglePlay,
     pauseAll,
     cueStandbyNow,
@@ -209,22 +211,28 @@ export function App() {
     volume: metroVolume,
   });
 
-  // Only Space (Play/Pause) hotkey in window focus, disabled while modals are open
+  // Local window playback hotkeys: Space (Play/Pause) and ArrowLeft/ArrowRight (Seek)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (settingsOpen || deleteTarget !== null) return;
-      if (e.code !== 'Space') return;
-      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
         return;
       }
-      e.preventDefault();
-      handleTogglePlay();
+      const action = resolvePlaybackShortcut(e);
+      if (!action) return;
+      if (action.type === 'togglePlay') {
+        if (e.repeat) return;
+        e.preventDefault();
+        handleTogglePlay();
+      } else if (action.type === 'seek') {
+        e.preventDefault();
+        seekBy(action.deltaSec);
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleTogglePlay, settingsOpen, deleteTarget]);
+  }, [handleTogglePlay, seekBy, settingsOpen, deleteTarget]);
 
   // Close delete modal on Escape
   useEffect(() => {
@@ -637,7 +645,7 @@ export function App() {
           />
           <button
             type="submit"
-            className="studio-btn is-primary"
+            className="studio-btn is-primary top-open-btn"
             disabled={isLoading}
           >
             {isLoading ? 'Loading…' : 'Open'}
@@ -735,7 +743,6 @@ export function App() {
             isPlaying={isPlaying}
             currentTime={currentTime}
             durationSec={durationSec}
-            loopEnabled={loopEnabled}
             playbackRate={playbackRate}
             volume={volume}
             isMuted={isMuted}
@@ -747,8 +754,7 @@ export function App() {
             onUpdateYtdlp={handleUpdateYtdlpFromError}
             isUpdatingYtdlp={isUpdatingYtdlp}
             onTogglePlay={handleTogglePlay}
-            onJumpToA={jumpToA}
-            onToggleLoop={() => setLoopEnabled((v) => !v)}
+            onSeekBy={seekBy}
             onPlaybackRateChange={setPlaybackRate}
             onVolumeChange={(v) => {
               setVolume(v);
@@ -774,24 +780,45 @@ export function App() {
             videoKey={metadata?.youtubeId ?? null}
             focusRangeSeq={focusRangeSeq}
             onBoundsChange={setBounds}
+            onToggleLoop={() => setLoopEnabled((v) => !v)}
+            onJumpToA={jumpToA}
             onResetBounds={handleResetBounds}
             onSeek={seekTo}
           />
-
-          <LoopsPanel
-            loops={activeSong?.loops ?? []}
-            activeLoopId={activeLoopId}
-            bounds={bounds}
-            durationSec={durationSec}
-            hasVideo={Boolean(streamUrl && metadata)}
-            onCreateLoop={handleCreateLoop}
-            onApplyLoop={handleApplyLoop}
-            onUpdateLoopBounds={handleUpdateLoopBounds}
-            onRenameLoop={handleRenameLoop}
-            onDeleteLoop={handleDeleteLoop}
-          />
         </main>
+
+        <LoopsPanel
+          loops={activeSong?.loops ?? []}
+          activeLoopId={activeLoopId}
+          bounds={bounds}
+          durationSec={durationSec}
+          hasVideo={Boolean(streamUrl && metadata)}
+          onCreateLoop={handleCreateLoop}
+          onApplyLoop={handleApplyLoop}
+          onUpdateLoopBounds={handleUpdateLoopBounds}
+          onRenameLoop={handleRenameLoop}
+          onDeleteLoop={handleDeleteLoop}
+        />
       </div>
+
+      <footer className="win2k-statusbar mono-num">
+        <div className="status-cell status-cell-grow">
+          Space: Play/Pause | &larr;/&rarr;: Seek &plusmn;1s (Shift: &plusmn;5s, Ctrl: &plusmn;0.1s)
+        </div>
+        <div className="status-cell status-cell-loop">
+          {activeLoopId && activeSong
+            ? `Loop: ${activeSong.loops.find((l) => l.id === activeLoopId)?.name ?? 'Custom A-B'}`
+            : streamUrl
+              ? 'Loop: Custom A-B'
+              : 'Ready'}
+        </div>
+        <div className="status-cell status-cell-fixed">
+          {loopEnabled ? 'A-B: ON' : 'A-B: OFF'}
+        </div>
+        <div className="status-cell status-cell-fixed">
+          {playbackRate.toFixed(2)}x
+        </div>
+      </footer>
 
       <SettingsModal
         open={settingsOpen}

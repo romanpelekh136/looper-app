@@ -14,12 +14,12 @@ export interface WaveformCanvasProps {
   heightPx: number;
 }
 
-const PEAK_ACTIVE_COLOR = 'rgba(77, 163, 255, 0.52)';
-const RMS_ACTIVE_COLOR = 'rgba(130, 198, 255, 0.92)';
-const PEAK_INACTIVE_COLOR = 'rgba(84, 180, 148, 0.46)';
-const RMS_INACTIVE_COLOR = 'rgba(118, 218, 184, 0.84)';
-const PEAK_OUTSIDE_COLOR = 'rgba(116, 134, 150, 0.24)';
-const RMS_OUTSIDE_COLOR = 'rgba(148, 168, 184, 0.42)';
+const PEAK_ACTIVE_COLOR = 'rgba(36, 75, 138, 0.48)';
+const RMS_ACTIVE_COLOR = 'rgba(10, 36, 106, 0.86)';
+const PEAK_INACTIVE_COLOR = 'rgba(85, 110, 145, 0.42)';
+const RMS_INACTIVE_COLOR = 'rgba(65, 92, 130, 0.74)';
+const PEAK_OUTSIDE_COLOR = 'rgba(156, 154, 146, 0.48)';
+const RMS_OUTSIDE_COLOR = 'rgba(128, 126, 118, 0.72)';
 
 export function WaveformCanvas({
   waveform,
@@ -54,7 +54,7 @@ export function WaveformCanvas({
     ctx.clearRect(0, 0, w, h);
 
     const midY = h * 0.5;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fillStyle = '#d4d0c8';
     ctx.fillRect(0, Math.round(midY) - 0.5, w, 1);
 
     if (

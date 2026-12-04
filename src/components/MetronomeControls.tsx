@@ -44,14 +44,18 @@ export function MetronomeControls({
     <div ref={rootRef} className="popover-anchor">
       <button
         type="button"
-        className={`toolbar-btn ${enabled ? 'is-active' : ''}`}
-        onClick={() => setOpen((prev) => !prev)}
+        className={`toolbar-btn metro-trigger-btn ${enabled ? 'is-on' : ''}`}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          setOpen((prev) => !prev);
+        }}
         aria-expanded={open}
         title="Manual metronome"
       >
-        <Drum size={14} />
-        <span>{enabled ? `${bpm} BPM` : 'Metronome'}</span>
-        {enabled && <span className="status-dot" />}
+        <Drum size={13} />
+        <span className="mono-num">
+          {enabled ? `Click: ${bpm}` : 'Metronome'}
+        </span>
       </button>
 
       {open && (
@@ -60,10 +64,13 @@ export function MetronomeControls({
             <span className="popover-label">Metronome</span>
             <button
               type="button"
-              className={`studio-btn ${enabled ? 'is-primary' : ''}`}
-              onClick={() => onChange({ enabled: !enabled })}
+              className={`studio-btn metro-onoff-btn ${enabled ? 'is-on' : ''}`}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onChange({ enabled: !enabled });
+              }}
             >
-              {enabled ? 'On' : 'Off'}
+              {enabled ? 'ON' : 'OFF'}
             </button>
           </div>
 
@@ -125,6 +132,7 @@ export function MetronomeControls({
               step={0.05}
               value={volume}
               onChange={(e) => onChange({ volume: Number(e.target.value) })}
+              onPointerUp={(e) => e.currentTarget.blur()}
               aria-label="Metronome volume"
             />
             <span className="mono-num vol-pct">{Math.round(volume * 100)}%</span>

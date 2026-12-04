@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   Check,
+  ChevronDown,
+  Gauge,
   Maximize2,
-  Music2,
+  Minus,
   Pause,
   Play,
+  Plus,
   RefreshCw,
-  Repeat,
-  SkipBack,
   Star,
   Volume2,
   VolumeX,
@@ -32,7 +33,6 @@ export interface VideoPlayerProps {
   isPlaying: boolean;
   currentTime: number;
   durationSec: number;
-  loopEnabled: boolean;
   playbackRate: number;
   volume: number;
   isMuted: boolean;
@@ -44,8 +44,7 @@ export interface VideoPlayerProps {
   onUpdateYtdlp?: () => void;
   isUpdatingYtdlp?: boolean;
   onTogglePlay: () => void;
-  onJumpToA: () => void;
-  onToggleLoop: () => void;
+  onSeekBy: (deltaSec: number) => void;
   onPlaybackRateChange: (rate: number) => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
@@ -87,7 +86,6 @@ export function VideoPlayer({
   isPlaying,
   currentTime,
   durationSec,
-  loopEnabled,
   playbackRate,
   volume,
   isMuted,
@@ -99,8 +97,7 @@ export function VideoPlayer({
   onUpdateYtdlp,
   isUpdatingYtdlp = false,
   onTogglePlay,
-  onJumpToA,
-  onToggleLoop,
+  onSeekBy,
   onPlaybackRateChange,
   onVolumeChange,
   onToggleMute,
@@ -111,13 +108,38 @@ export function VideoPlayer({
   onEnded,
 }: VideoPlayerProps) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const speedPopoverRef = useRef<HTMLDivElement>(null);
   const [editingFavTitle, setEditingFavTitle] = useState(false);
   const [draftFavTitle, setDraftFavTitle] = useState('');
+  const [speedOpen, setSpeedOpen] = useState(false);
 
   useEffect(() => {
     setEditingFavTitle(false);
     setDraftFavTitle(metadata?.title ?? '');
   }, [metadata?.youtubeId, metadata?.title, isFavorite]);
+
+  useEffect(() => {
+    if (!speedOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        speedPopoverRef.current &&
+        !speedPopoverRef.current.contains(e.target as Node)
+      ) {
+        setSpeedOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSpeedOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [speedOpen]);
 
   const handleToggleFullscreen = () => {
     const container = stageRef.current;
@@ -284,13 +306,37 @@ export function VideoPlayer({
           </>
         ) : (
           <div className="monitor-empty">
-            <Music2 size={28} className="monitor-empty-icon" />
-            <p className="monitor-empty-title">Paste a YouTube link in the top bar</p>
+            <svg
+              width="56"
+              height="44"
+              viewBox="0 0 56 44"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+              className="monitor-empty-emblem"
+            >
+              <rect x="1" y="1" width="54" height="42" fill="#232528" stroke="#52565c" strokeWidth="2" />
+              <rect x="4" y="4" width="48" height="36" fill="#1b1d20" stroke="#101214" strokeWidth="1" />
+              <rect x="6" y="7" width="3" height="4" fill="#44484e" />
+              <rect x="6" y="14" width="3" height="4" fill="#44484e" />
+              <rect x="6" y="21" width="3" height="4" fill="#44484e" />
+              <rect x="6" y="28" width="3" height="4" fill="#44484e" />
+              <rect x="6" y="34" width="3" height="4" fill="#44484e" />
+              <rect x="47" y="7" width="3" height="4" fill="#44484e" />
+              <rect x="47" y="14" width="3" height="4" fill="#44484e" />
+              <rect x="47" y="21" width="3" height="4" fill="#44484e" />
+              <rect x="47" y="28" width="3" height="4" fill="#44484e" />
+              <rect x="47" y="34" width="3" height="4" fill="#44484e" />
+              <polygon points="23,14 23,30 37,22" fill="#6b7078" />
+            </svg>
+            <p className="monitor-empty-title mono-num">GUITAR LOOPER</p>
             <p className="monitor-empty-sub">
-              Local MP4 cache for instant A–B loops and offline playback.
+              Paste a YouTube URL above or select a song from Library.
               {!isTauri && ' (Downloader runs in the Tauri desktop window.)'}
-              {isTauri && dataDirHint ? ` Folder: ${dataDirHint}` : ''}
             </p>
+            {isTauri && dataDirHint && (
+              <p className="monitor-empty-dir mono-num">{dataDirHint}</p>
+            )}
           </div>
         )}
 
@@ -343,31 +389,49 @@ export function VideoPlayer({
         <div className="transport-group">
           <button
             type="button"
-            className={`studio-btn ${isPlaying ? 'is-primary' : ''}`}
+            className={`studio-btn play-main-btn ${isPlaying ? 'is-on' : ''}`}
             onClick={(e) => {
               e.currentTarget.blur();
               onTogglePlay();
             }}
             disabled={!streamUrl}
             title="Play / Pause (Space)"
+            aria-label={isPlaying ? 'Pause' : 'Play'}
           >
-            {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+            {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+            <span>{isPlaying ? 'Pause' : 'Play'}</span>
           </button>
 
           <button
             type="button"
-            className="studio-btn"
+            className="studio-btn seek-step-btn mono-num"
             onClick={(e) => {
               e.currentTarget.blur();
-              onJumpToA();
+              onSeekBy(-1);
             }}
             disabled={!streamUrl}
-            title="Jump to A"
+            title="Seek back 1s (Left Arrow)"
           >
-            <SkipBack size={14} />
+            -1s
           </button>
 
-          <div className="timecode-readout mono-num">
+          <button
+            type="button"
+            className="studio-btn seek-step-btn mono-num"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSeekBy(1);
+            }}
+            disabled={!streamUrl}
+            title="Seek forward 1s (Right Arrow)"
+          >
+            +1s
+          </button>
+
+          <div
+            className="timecode-readout mono-num"
+            title="Left/Right Arrow: ±1s · Shift+Arrow: ±5s · Ctrl+Arrow: ±0.1s"
+          >
             <span className="timecode-current">{formatTime(currentTime)}</span>
             <span className="timecode-sep">/</span>
             <span className="timecode-total">{formatTime(durationSec)}</span>
@@ -375,58 +439,123 @@ export function VideoPlayer({
         </div>
 
         <div className="transport-group">
-          <button
-            type="button"
-            className={`studio-btn ${loopEnabled ? 'is-active' : ''}`}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleLoop();
-            }}
-            disabled={!streamUrl || durationSec <= 0}
-            title="Toggle A–B loop"
-          >
-            <Repeat size={13} />
-            <span>Loop</span>
-          </button>
-
-          <div className="speed-presets">
-            {SPEED_PRESETS.map((preset) => (
+          <div ref={speedPopoverRef} className="popover-anchor">
+            <div className="speed-pill-group">
               <button
-                key={preset}
                 type="button"
-                className={`micro-btn ${Math.abs(playbackRate - preset) < 0.01 ? 'is-active' : ''}`}
+                className="speed-step-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  onPlaybackRateChange(preset);
+                  onPlaybackRateChange(clampRate(playbackRate - 0.05));
                 }}
+                disabled={playbackRate <= 0.25}
+                title="Decrease speed (-0.05x)"
+                aria-label="Decrease playback speed"
               >
-                {preset}x
+                <Minus size={12} />
               </button>
-            ))}
-          </div>
 
-          <input
-            type="range"
-            className="studio-range speed-range"
-            min={0.25}
-            max={2.0}
-            step={0.05}
-            value={playbackRate}
-            onChange={(e) => onPlaybackRateChange(clampRate(Number(e.target.value)))}
-            aria-label="Playback speed"
-          />
-          <span className="mono-num speed-val">{playbackRate.toFixed(2)}x</span>
+              <button
+                type="button"
+                className={`speed-pill-trigger mono-num ${Math.abs(playbackRate - 1) >= 0.01 ? 'is-active' : ''}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setSpeedOpen((prev) => !prev);
+                }}
+                aria-expanded={speedOpen}
+                title="Playback speed presets and slider"
+              >
+                <Gauge size={13} />
+                <span>{playbackRate.toFixed(2)}x</span>
+                <ChevronDown size={11} />
+              </button>
+
+              <button
+                type="button"
+                className="speed-step-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onPlaybackRateChange(clampRate(playbackRate + 0.05));
+                }}
+                disabled={playbackRate >= 2.0}
+                title="Increase speed (+0.05x)"
+                aria-label="Increase playback speed"
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+
+            {speedOpen && (
+              <div
+                className="speed-popover"
+                role="dialog"
+                aria-label="Playback speed"
+              >
+                <div className="popover-row">
+                  <span className="popover-label">Speed</span>
+                  {Math.abs(playbackRate - 1) >= 0.01 && (
+                    <button
+                      type="button"
+                      className="micro-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onPlaybackRateChange(1.0);
+                      }}
+                    >
+                      Reset 1.0x
+                    </button>
+                  )}
+                </div>
+
+                <div className="speed-presets-grid">
+                  {SPEED_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`micro-btn mono-num ${Math.abs(playbackRate - preset) < 0.01 ? 'is-active' : ''}`}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onPlaybackRateChange(preset);
+                      }}
+                    >
+                      {preset}x
+                    </button>
+                  ))}
+                </div>
+
+                <div className="popover-row">
+                  <input
+                    type="range"
+                    className="studio-range speed-popover-range"
+                    min={0.25}
+                    max={2.0}
+                    step={0.05}
+                    value={playbackRate}
+                    onChange={(e) =>
+                      onPlaybackRateChange(clampRate(Number(e.target.value)))
+                    }
+                    onPointerUp={(e) => e.currentTarget.blur()}
+                    aria-label="Playback speed"
+                  />
+                  <span className="mono-num speed-val">
+                    {playbackRate.toFixed(2)}x
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="transport-group">
           <button
             type="button"
-            className="studio-btn"
+            className="studio-btn icon-only-btn"
             onClick={(e) => {
               e.currentTarget.blur();
               onToggleMute();
             }}
             title={isMuted ? 'Unmute' : 'Mute'}
+            aria-label={isMuted ? 'Unmute' : 'Mute'}
           >
             {isMuted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
           </button>
@@ -439,18 +568,20 @@ export function VideoPlayer({
             step={0.02}
             value={isMuted ? 0 : volume}
             onChange={(e) => onVolumeChange(Number(e.target.value))}
+            onPointerUp={(e) => e.currentTarget.blur()}
             aria-label="Video volume"
           />
 
           <button
             type="button"
-            className="studio-btn"
+            className="studio-btn icon-only-btn"
             onClick={(e) => {
               e.currentTarget.blur();
               handleToggleFullscreen();
             }}
             disabled={!streamUrl}
             title="Fullscreen"
+            aria-label="Fullscreen"
           >
             <Maximize2 size={14} />
           </button>
