@@ -168,8 +168,19 @@ describe('buildHitCards', () => {
     const bar55Cards = buildHitCards(norm.bars[2]);
     expect(bar55Cards).toHaveLength(2);
     expect(bar55Cards[0].hasBend).toBe(true);
+    expect(bar55Cards[0].bendSemitones).toBe(0.5);
     expect(bar55Cards[0].hasVibrato).toBe(true);
+    expect(bar55Cards[0].chordName).toBe('Em');
+    expect(bar55Cards[0].fretsSummary).toBe('12-12-12');
     expect(bar55Cards[1].isRest).toBe(true);
     expect(bar55Cards[1].label).toBe('Rest');
+
+    // Enriched single-note and sustained fields on Bar 53 (primary shape F: 13-10-10)
+    expect(cards[0].singleNote).toEqual({ stringNum: 3, stringPitch: 'G', fretText: '10' });
+    expect(cards[0].fretsSummary).toBe('10');
+    expect(cards[1].chordName).toBe('F');
+    expect(cards[1].fretsSummary).toBe('13-10');
+    expect(cards[1].isSustained).toBe(true);
+    expect(cards[1].beatIndex).toBe(0);
   });
 });

@@ -73,6 +73,14 @@ export function StringsView({
       ? 'Rest'
       : '';
 
+  const strokeLabel = ev?.isRest
+    ? 'Rest'
+    : ev?.stroke === 'down'
+      ? '↓ Down'
+      : ev?.stroke === 'up'
+        ? '↑ Up'
+        : 'Pick';
+
   return (
     <section className="tab-panel strings-view-panel" aria-label="Strings and beat view">
       <div className="strings-view-header">
@@ -81,14 +89,10 @@ export function StringsView({
             Bar {bar.number}
             {bar.chord ? `: ${bar.chord}` : ''}
           </span>
-          {fretSummary && (
-            <span className="strings-fret-summary mono-num">{fretSummary}</span>
-          )}
-          {ev?.stroke && (
-            <span className="strings-stroke-badge">
-              {ev.stroke === 'down' ? '↓ Down' : '↑ Up'}
-            </span>
-          )}
+          <span className="strings-stroke-badge">{strokeLabel}</span>
+          <span className="strings-fret-summary mono-num" title={fretSummary || 'Rest'}>
+            {fretSummary || 'Rest'}
+          </span>
         </div>
 
         <div className="beat-pills" role="group" aria-label="Beats in bar">
@@ -138,15 +142,17 @@ export function StringsView({
         })}
       </div>
 
-      {techniques.length > 0 && (
-        <div className="strings-tech-row">
-          {techniques.map((badge) => (
+      <div className="strings-tech-row">
+        {techniques.length > 0 ? (
+          techniques.map((badge) => (
             <span key={badge} className="tech-pill">
               {badge}
             </span>
-          ))}
-        </div>
-      )}
+          ))
+        ) : (
+          <span className="tech-pill is-none">Standard pick</span>
+        )}
+      </div>
     </section>
   );
 }

@@ -26,9 +26,9 @@ function createSpringReverbBuffer(
     for (let i = 0; i < len; i++) {
       const t = i / len;
       const attack = i < ctx.sampleRate * 0.015 ? i / (ctx.sampleRate * 0.015) : 1;
-      const env = attack * Math.pow(1 - t, 2.8);
+      const env = attack * Math.pow(1 - t, 3.0);
       const white = (Math.random() * 2 - 1) * env;
-      lp = lp * 0.65 + white * 0.35;
+      lp = lp * 0.68 + white * 0.32;
       data[i] = lp;
     }
   }
@@ -64,13 +64,20 @@ export class GuitarAmpChain {
   private readonly trackPanNode: StereoPannerNode | null;
   private readonly guitarPanNode: StereoPannerNode | null;
   private readonly preLowCut: BiquadFilterNode;
+  private readonly preMidPush: BiquadFilterNode;
   private readonly stage1Gain: GainNode;
   private readonly stage1Shaper: WaveShaperNode;
-  private readonly midShapeFilter: BiquadFilterNode;
+  private readonly interStageDcBlock: BiquadFilterNode;
+  private readonly interStageMillerLp: BiquadFilterNode;
   private readonly stage2Gain: GainNode;
   private readonly stage2Shaper: WaveShaperNode;
+  private readonly toneBass: BiquadFilterNode;
+  private readonly toneMid: BiquadFilterNode;
+  private readonly toneTreble: BiquadFilterNode;
   private readonly cabConvolver: ConvolverNode;
   private readonly postAmpGain: GainNode;
+  private readonly chorusWetGain: GainNode;
+  private readonly reverbWetGain: GainNode;
 
   private readonly cabIr1x12: AudioBuffer;
   private readonly cabIr4x12: AudioBuffer;
@@ -85,8 +92,8 @@ export class GuitarAmpChain {
   constructor(ctx: AudioContext) {
     this.ctx = ctx;
     this.cleanCurve = makeDriveCurve(1.15, 0.96);
-    this.crunchCurve = makeDriveCurve(3.6, 0.88);
-    this.distortionCurve = makeDriveCurve(6.8, 0.84);
+    this.crunchCurve = makeDriveCurve(3.4, 0.88);
+    this.distortionCurve = makeDriveCurve(6.2, 0.84);
     this.cabIr1x12 = createCabinetIrBuffer(ctx, '1x12-open');
     this.cabIr4x12 = createCabinetIrBuffer(ctx, '4x12-closed');
     this.noiseBuffer = createNoiseBuffer(ctx);
@@ -111,31 +118,64 @@ export class GuitarAmpChain {
     }
     this.backingGainNode.connect(ctx.destination);
 
-    // Shared FX send bus (dry + chorus + spring reverb -> guitarGainNode)
+    // Shared FX send bus (tight compressor -> dry + tone-aware chorus + spring reverb -> guitarGainNode)
     const fxSendBus = ctx.createGain();
     fxSendBus.gain.value = 1.0;
 
-    // 1) Dual-stage tube preamp -> real speaker Cabinet IR (for DI SF2 & Karplus-Strong)
+    const ampCompressor = ctx.createDynamicsCompressor();
+    ampCompressor.threshold.value = -15;
+    ampCompressor.knee.value = 12;
+    ampCompressor.ratio.value = 3.0;
+    ampCompressor.attack.value = 0.008;
+    ampCompressor.release.value = 0.09;
+    fxSendBus.connect(ampCompressor);
+
+    // 1) Dual-stage tube preamp + inter-stage DC/Miller filter + 3-band tone stack -> minimum-phase Cabinet IR
     this.guitarInputBus = ctx.createGain();
     this.guitarInputBus.gain.value = 1.0;
 
     this.preLowCut = ctx.createBiquadFilter();
     this.preLowCut.type = 'highpass';
-    this.preLowCut.frequency.value = 95;
+    this.preLowCut.frequency.value = 125;
+
+    this.preMidPush = ctx.createBiquadFilter();
+    this.preMidPush.type = 'peaking';
+    this.preMidPush.frequency.value = 950;
+    this.preMidPush.Q.value = 0.9;
+    this.preMidPush.gain.value = 3.2;
 
     this.stage1Gain = ctx.createGain();
     this.stage1Shaper = ctx.createWaveShaper();
     this.stage1Shaper.oversample = '4x';
 
-    this.midShapeFilter = ctx.createBiquadFilter();
-    this.midShapeFilter.type = 'peaking';
-    this.midShapeFilter.frequency.value = 1250;
-    this.midShapeFilter.Q.value = 0.85;
-    this.midShapeFilter.gain.value = 2.5;
+    this.interStageDcBlock = ctx.createBiquadFilter();
+    this.interStageDcBlock.type = 'highpass';
+    this.interStageDcBlock.frequency.value = 65;
+
+    this.interStageMillerLp = ctx.createBiquadFilter();
+    this.interStageMillerLp.type = 'lowpass';
+    this.interStageMillerLp.frequency.value = 4900;
 
     this.stage2Gain = ctx.createGain();
     this.stage2Shaper = ctx.createWaveShaper();
     this.stage2Shaper.oversample = '4x';
+
+    this.toneBass = ctx.createBiquadFilter();
+    this.toneBass.type = 'lowshelf';
+    this.toneBass.frequency.value = 130;
+    this.toneBass.gain.value = 0.5;
+
+    this.toneMid = ctx.createBiquadFilter();
+    this.toneMid.type = 'peaking';
+    this.toneMid.frequency.value = 650;
+    this.toneMid.Q.value = 0.85;
+    this.toneMid.gain.value = -0.8;
+
+    this.toneTreble = ctx.createBiquadFilter();
+    this.toneTreble.type = 'peaking';
+    this.toneTreble.frequency.value = 2700;
+    this.toneTreble.Q.value = 0.9;
+    this.toneTreble.gain.value = 1.8;
 
     this.cabConvolver = ctx.createConvolver();
     this.cabConvolver.normalize = false;
@@ -144,16 +184,21 @@ export class GuitarAmpChain {
     this.postAmpGain = ctx.createGain();
 
     this.guitarInputBus.connect(this.preLowCut);
-    this.preLowCut.connect(this.stage1Gain);
+    this.preLowCut.connect(this.preMidPush);
+    this.preMidPush.connect(this.stage1Gain);
     this.stage1Gain.connect(this.stage1Shaper);
-    this.stage1Shaper.connect(this.midShapeFilter);
-    this.midShapeFilter.connect(this.stage2Gain);
+    this.stage1Shaper.connect(this.interStageDcBlock);
+    this.interStageDcBlock.connect(this.interStageMillerLp);
+    this.interStageMillerLp.connect(this.stage2Gain);
     this.stage2Gain.connect(this.stage2Shaper);
-    this.stage2Shaper.connect(this.cabConvolver);
+    this.stage2Shaper.connect(this.toneBass);
+    this.toneBass.connect(this.toneMid);
+    this.toneMid.connect(this.toneTreble);
+    this.toneTreble.connect(this.cabConvolver);
     this.cabConvolver.connect(this.postAmpGain);
     this.postAmpGain.connect(fxSendBus);
 
-    // 2) Preamped guitar bus (for pre-distorted GM SF2 programs 29/30: cab polish without double clipping)
+    // 2) Preamped guitar bus (for pre-distorted GM SF2 programs 29/30: tight cab polish without double clipping)
     this.preampedGuitarBus = ctx.createGain();
     this.preampedGuitarBus.gain.value = 0.92;
 
@@ -169,16 +214,16 @@ export class GuitarAmpChain {
 
     const polishLp = ctx.createBiquadFilter();
     polishLp.type = 'lowpass';
-    polishLp.frequency.value = 5600;
+    polishLp.frequency.value = 5200;
 
     const preampedCabWet = ctx.createGain();
-    preampedCabWet.gain.value = 0.35;
+    preampedCabWet.gain.value = 0.38;
     const preampedCabConvolver = ctx.createConvolver();
     preampedCabConvolver.normalize = false;
     preampedCabConvolver.buffer = this.cabIr4x12;
 
     const preampedDry = ctx.createGain();
-    preampedDry.gain.value = 0.72;
+    preampedDry.gain.value = 0.7;
 
     this.preampedGuitarBus.connect(polishHp);
     polishHp.connect(polishPresence);
@@ -191,40 +236,40 @@ export class GuitarAmpChain {
 
     // Dry
     const dryGain = ctx.createGain();
-    dryGain.gain.value = 0.8;
-    fxSendBus.connect(dryGain);
+    dryGain.gain.value = 0.92;
+    ampCompressor.connect(dryGain);
     dryGain.connect(this.guitarGainNode);
 
-    // Subtle stereo/mono chorus
+    // Subtle chorus (active primarily on Clean tone; off on Crunch/Distortion to prevent comb mud)
     const chorusDelay = ctx.createDelay(0.1);
     chorusDelay.delayTime.value = 0.017;
     this.chorusLfo = ctx.createOscillator();
     this.chorusLfo.type = 'sine';
-    this.chorusLfo.frequency.value = 0.85;
+    this.chorusLfo.frequency.value = 0.8;
     const chorusDepth = ctx.createGain();
-    chorusDepth.gain.value = 0.002;
+    chorusDepth.gain.value = 0.0018;
     this.chorusLfo.connect(chorusDepth);
     chorusDepth.connect(chorusDelay.delayTime);
     this.chorusLfo.start();
 
-    const chorusWet = ctx.createGain();
-    chorusWet.gain.value = 0.16;
-    fxSendBus.connect(chorusDelay);
-    chorusDelay.connect(chorusWet);
-    chorusWet.connect(this.guitarGainNode);
+    this.chorusWetGain = ctx.createGain();
+    this.chorusWetGain.gain.value = 0.0;
+    ampCompressor.connect(chorusDelay);
+    chorusDelay.connect(this.chorusWetGain);
+    this.chorusWetGain.connect(this.guitarGainNode);
 
-    // Warm spring reverb
+    // Short tight studio room/spring reverb
     const reverbConvolver = ctx.createConvolver();
-    reverbConvolver.buffer = createSpringReverbBuffer(ctx, 1.15);
+    reverbConvolver.buffer = createSpringReverbBuffer(ctx, 0.9);
     const reverbLowpass = ctx.createBiquadFilter();
     reverbLowpass.type = 'lowpass';
-    reverbLowpass.frequency.value = 3200;
-    const reverbWet = ctx.createGain();
-    reverbWet.gain.value = 0.19;
-    fxSendBus.connect(reverbConvolver);
+    reverbLowpass.frequency.value = 3000;
+    this.reverbWetGain = ctx.createGain();
+    this.reverbWetGain.gain.value = 0.08;
+    ampCompressor.connect(reverbConvolver);
     reverbConvolver.connect(reverbLowpass);
-    reverbLowpass.connect(reverbWet);
-    reverbWet.connect(this.guitarGainNode);
+    reverbLowpass.connect(this.reverbWetGain);
+    this.reverbWetGain.connect(this.guitarGainNode);
 
     this.setTone('crunch');
   }
@@ -236,37 +281,55 @@ export class GuitarAmpChain {
         this.cabConvolver.buffer = this.cabIr4x12;
         this.currentCabStyle = '4x12';
       }
-      this.preLowCut.frequency.setTargetAtTime(115, now, 0.015);
-      this.stage1Gain.gain.setTargetAtTime(2.6, now, 0.015);
+      this.preLowCut.frequency.setTargetAtTime(155, now, 0.015);
+      this.preMidPush.gain.setTargetAtTime(4.5, now, 0.015);
+      this.stage1Gain.gain.setTargetAtTime(2.9, now, 0.015);
       this.stage1Shaper.curve = this.distortionCurve;
-      this.midShapeFilter.gain.setTargetAtTime(3.2, now, 0.015);
-      this.stage2Gain.gain.setTargetAtTime(1.55, now, 0.015);
+      this.interStageMillerLp.frequency.setTargetAtTime(4300, now, 0.015);
+      this.stage2Gain.gain.setTargetAtTime(1.65, now, 0.015);
       this.stage2Shaper.curve = this.crunchCurve;
+      this.toneBass.gain.setTargetAtTime(1.0, now, 0.015);
+      this.toneMid.gain.setTargetAtTime(-1.4, now, 0.015);
+      this.toneTreble.gain.setTargetAtTime(2.2, now, 0.015);
       this.postAmpGain.gain.setTargetAtTime(0.62, now, 0.015);
+      this.chorusWetGain.gain.setTargetAtTime(0.0, now, 0.015);
+      this.reverbWetGain.gain.setTargetAtTime(0.06, now, 0.015);
     } else if (tone === 'crunch') {
       if (this.currentCabStyle !== '4x12') {
         this.cabConvolver.buffer = this.cabIr4x12;
         this.currentCabStyle = '4x12';
       }
-      this.preLowCut.frequency.setTargetAtTime(100, now, 0.015);
-      this.stage1Gain.gain.setTargetAtTime(1.85, now, 0.015);
+      this.preLowCut.frequency.setTargetAtTime(125, now, 0.015);
+      this.preMidPush.gain.setTargetAtTime(3.2, now, 0.015);
+      this.stage1Gain.gain.setTargetAtTime(1.95, now, 0.015);
       this.stage1Shaper.curve = this.crunchCurve;
-      this.midShapeFilter.gain.setTargetAtTime(2.2, now, 0.015);
-      this.stage2Gain.gain.setTargetAtTime(1.15, now, 0.015);
+      this.interStageMillerLp.frequency.setTargetAtTime(4900, now, 0.015);
+      this.stage2Gain.gain.setTargetAtTime(1.2, now, 0.015);
       this.stage2Shaper.curve = this.cleanCurve;
-      this.postAmpGain.gain.setTargetAtTime(0.72, now, 0.015);
+      this.toneBass.gain.setTargetAtTime(0.6, now, 0.015);
+      this.toneMid.gain.setTargetAtTime(-0.4, now, 0.015);
+      this.toneTreble.gain.setTargetAtTime(1.8, now, 0.015);
+      this.postAmpGain.gain.setTargetAtTime(0.74, now, 0.015);
+      this.chorusWetGain.gain.setTargetAtTime(0.0, now, 0.015);
+      this.reverbWetGain.gain.setTargetAtTime(0.08, now, 0.015);
     } else {
       if (this.currentCabStyle !== '1x12') {
         this.cabConvolver.buffer = this.cabIr1x12;
         this.currentCabStyle = '1x12';
       }
-      this.preLowCut.frequency.setTargetAtTime(82, now, 0.015);
-      this.stage1Gain.gain.setTargetAtTime(1.0, now, 0.015);
+      this.preLowCut.frequency.setTargetAtTime(95, now, 0.015);
+      this.preMidPush.gain.setTargetAtTime(0.5, now, 0.015);
+      this.stage1Gain.gain.setTargetAtTime(1.05, now, 0.015);
       this.stage1Shaper.curve = this.cleanCurve;
-      this.midShapeFilter.gain.setTargetAtTime(0.8, now, 0.015);
+      this.interStageMillerLp.frequency.setTargetAtTime(5800, now, 0.015);
       this.stage2Gain.gain.setTargetAtTime(0.95, now, 0.015);
       this.stage2Shaper.curve = this.cleanCurve;
-      this.postAmpGain.gain.setTargetAtTime(0.95, now, 0.015);
+      this.toneBass.gain.setTargetAtTime(0.8, now, 0.015);
+      this.toneMid.gain.setTargetAtTime(0.2, now, 0.015);
+      this.toneTreble.gain.setTargetAtTime(1.4, now, 0.015);
+      this.postAmpGain.gain.setTargetAtTime(0.92, now, 0.015);
+      this.chorusWetGain.gain.setTargetAtTime(0.1, now, 0.015);
+      this.reverbWetGain.gain.setTargetAtTime(0.14, now, 0.015);
     }
   }
 

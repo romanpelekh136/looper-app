@@ -33,7 +33,10 @@ export interface Sf2Zone {
   sampleType: number;
   attenuationGain: number;
   attackSec: number;
+  decaySec: number;
+  sustainGain: number;
   releaseSec: number;
+  initialFilterFcHz: number;
 }
 
 export interface Sf2Preset {
@@ -68,7 +71,10 @@ const GEN_STARTLOOP_ADDRS_OFFSET = 2;
 const GEN_ENDLOOP_ADDRS_OFFSET = 3;
 const GEN_START_ADDRS_COARSE_OFFSET = 4;
 const GEN_END_ADDRS_COARSE_OFFSET = 12;
+const GEN_INITIAL_FILTER_FC = 8;
 const GEN_ATTACK_VOL_ENV = 34;
+const GEN_DECAY_VOL_ENV = 36;
+const GEN_SUSTAIN_VOL_ENV = 37;
 const GEN_RELEASE_VOL_ENV = 38;
 const GEN_INSTRUMENT = 41;
 const GEN_KEY_RANGE = 43;
@@ -110,6 +116,17 @@ function timecentsToSeconds(tc: number, minSec: number, maxSec: number): number 
   return Math.max(minSec, Math.min(maxSec, sec));
 }
 
+function centsToHz(cents: number): number {
+  const clamped = Math.max(1500, Math.min(13500, Number.isFinite(cents) ? cents : 13500));
+  return 8.176 * Math.pow(2, clamped / 1200);
+}
+
+function sustainCbToGain(cb: number): number {
+  if (!Number.isFinite(cb) || cb <= 0) return 1;
+  if (cb >= 960) return 0;
+  return Math.pow(10, -(cb * 0.4) / 20);
+}
+
 interface RawGenMap {
   keyLo?: number;
   keyHi?: number;
@@ -123,7 +140,10 @@ interface RawGenMap {
   fineTune: number;
   attenuationCb: number;
   attackTc?: number;
+  decayTc?: number;
+  sustainCb?: number;
   releaseTc?: number;
+  initialFilterFc?: number;
   startOff: number;
   endOff: number;
   startLoopOff: number;
@@ -146,37 +166,91 @@ function cloneGenMap(src: RawGenMap): RawGenMap {
   return { ...src };
 }
 
-function applyGenerator(map: RawGenMap, oper: number, u16Val: number, i16Val: number): void {
+interface ZoneOverrideFlags {
+  startOff?: boolean;
+  endOff?: boolean;
+  startLoopOff?: boolean;
+  endLoopOff?: boolean;
+}
+
+function applyGenerator(
+  map: RawGenMap,
+  oper: number,
+  u16Val: number,
+  i16Val: number,
+  resetFlags?: ZoneOverrideFlags,
+): void {
   switch (oper) {
     case GEN_START_ADDRS_OFFSET:
+      if (resetFlags && !resetFlags.startOff) {
+        map.startOff = 0;
+        resetFlags.startOff = true;
+      }
       map.startOff += i16Val;
       break;
     case GEN_START_ADDRS_COARSE_OFFSET:
+      if (resetFlags && !resetFlags.startOff) {
+        map.startOff = 0;
+        resetFlags.startOff = true;
+      }
       map.startOff += i16Val * 32768;
       break;
     case GEN_END_ADDRS_OFFSET:
+      if (resetFlags && !resetFlags.endOff) {
+        map.endOff = 0;
+        resetFlags.endOff = true;
+      }
       map.endOff += i16Val;
       break;
     case GEN_END_ADDRS_COARSE_OFFSET:
+      if (resetFlags && !resetFlags.endOff) {
+        map.endOff = 0;
+        resetFlags.endOff = true;
+      }
       map.endOff += i16Val * 32768;
       break;
     case GEN_STARTLOOP_ADDRS_OFFSET:
+      if (resetFlags && !resetFlags.startLoopOff) {
+        map.startLoopOff = 0;
+        resetFlags.startLoopOff = true;
+      }
       map.startLoopOff += i16Val;
       break;
     case GEN_STARTLOOP_ADDRS_COARSE_OFFSET:
+      if (resetFlags && !resetFlags.startLoopOff) {
+        map.startLoopOff = 0;
+        resetFlags.startLoopOff = true;
+      }
       map.startLoopOff += i16Val * 32768;
       break;
     case GEN_ENDLOOP_ADDRS_OFFSET:
+      if (resetFlags && !resetFlags.endLoopOff) {
+        map.endLoopOff = 0;
+        resetFlags.endLoopOff = true;
+      }
       map.endLoopOff += i16Val;
       break;
     case GEN_ENDLOOP_ADDRS_COARSE_OFFSET:
+      if (resetFlags && !resetFlags.endLoopOff) {
+        map.endLoopOff = 0;
+        resetFlags.endLoopOff = true;
+      }
       map.endLoopOff += i16Val * 32768;
       break;
+    case GEN_INITIAL_FILTER_FC:
+      map.initialFilterFc = i16Val;
+      break;
     case GEN_ATTACK_VOL_ENV:
-      map.attackTc = (map.attackTc ?? 0) + i16Val;
+      map.attackTc = i16Val;
+      break;
+    case GEN_DECAY_VOL_ENV:
+      map.decayTc = i16Val;
+      break;
+    case GEN_SUSTAIN_VOL_ENV:
+      map.sustainCb = Math.max(0, u16Val);
       break;
     case GEN_RELEASE_VOL_ENV:
-      map.releaseTc = (map.releaseTc ?? 0) + i16Val;
+      map.releaseTc = i16Val;
       break;
     case GEN_INSTRUMENT:
       map.instrument = u16Val;
@@ -221,6 +295,7 @@ function readZoneGenerators(
   base?: RawGenMap,
 ): RawGenMap {
   const map = base ? cloneGenMap(base) : emptyGenMap();
+  const resetFlags: ZoneOverrideFlags | undefined = base ? {} : undefined;
   const maxRecords = Math.floor(genSize / 4);
   const clampedEnd = Math.min(maxRecords, genEndIdx);
   for (let g = genStartIdx; g < clampedEnd; g++) {
@@ -228,7 +303,7 @@ function readZoneGenerators(
     const oper = view.getUint16(pos, true);
     const u16Val = view.getUint16(pos + 2, true);
     const i16Val = view.getInt16(pos + 2, true);
-    applyGenerator(map, oper, u16Val, i16Val);
+    applyGenerator(map, oper, u16Val, i16Val, resetFlags);
   }
   return map;
 }
@@ -469,7 +544,10 @@ export function parseSoundFont2(buffer: ArrayBuffer): ParsedSoundFont {
         const attenuationGain = Math.pow(10, -(totalAttenCb * 0.4) / 20);
 
         const attackTc = (iz.attackTc ?? -8500) + (pz.attackTc ?? 0);
+        const decayTc = (iz.decayTc ?? 1900) + (pz.decayTc ?? 0);
+        const sustainCb = Math.max(0, (iz.sustainCb ?? 0) + (pz.sustainCb ?? 0));
         const releaseTc = (iz.releaseTc ?? -2100) + (pz.releaseTc ?? 0);
+        const filterFcCents = (iz.initialFilterFc ?? 13500) + (pz.initialFilterFc ?? 0);
 
         rawResolvedZones.push({
           keyLo,
@@ -490,7 +568,10 @@ export function parseSoundFont2(buffer: ArrayBuffer): ParsedSoundFont {
           sampleType: shdr.sampleType,
           attenuationGain,
           attackSec: timecentsToSeconds(attackTc, 0.002, 0.4),
+          decaySec: timecentsToSeconds(decayTc, 0.08, 6.0),
+          sustainGain: sustainCbToGain(sustainCb),
           releaseSec: timecentsToSeconds(releaseTc, 0.04, 3.0),
+          initialFilterFcHz: centsToHz(filterFcCents),
         });
       }
     }
@@ -531,28 +612,42 @@ export function parseSoundFont2(buffer: ArrayBuffer): ParsedSoundFont {
 }
 
 /**
- * Finds the best matching zone for a MIDI note and velocity.
+ * Returns up to `maxLayers` distinct non-redundant zones matching a MIDI note and velocity.
  */
-export function selectZoneForNote(
+export function selectZonesForNote(
   preset: Sf2Preset,
   midiNote: number,
   velocity = 100,
-): Sf2Zone | null {
+  maxLayers = 2,
+): Sf2Zone[] {
   const key = Math.max(0, Math.min(127, Math.round(midiNote)));
   const vel = Math.max(1, Math.min(127, Math.round(velocity)));
 
+  const matched: Sf2Zone[] = [];
+  const seenSamples = new Set<number>();
+
   for (const z of preset.zones) {
     if (key >= z.keyLo && key <= z.keyHi && vel >= z.velLo && vel <= z.velHi) {
-      return z;
+      if (!seenSamples.has(z.sampleIndex)) {
+        seenSamples.add(z.sampleIndex);
+        matched.push(z);
+        if (matched.length >= maxLayers) return matched;
+      }
     }
   }
+  if (matched.length > 0) return matched;
 
   // Fallback: match key regardless of velocity
   for (const z of preset.zones) {
     if (key >= z.keyLo && key <= z.keyHi) {
-      return z;
+      if (!seenSamples.has(z.sampleIndex)) {
+        seenSamples.add(z.sampleIndex);
+        matched.push(z);
+        if (matched.length >= maxLayers) return matched;
+      }
     }
   }
+  if (matched.length > 0) return matched;
 
   // Nearest key fallback
   let nearest: Sf2Zone | null = null;
@@ -565,7 +660,18 @@ export function selectZoneForNote(
       nearest = z;
     }
   }
-  return nearest;
+  return nearest ? [nearest] : [];
+}
+
+/**
+ * Finds the best matching zone for a MIDI note and velocity.
+ */
+export function selectZoneForNote(
+  preset: Sf2Preset,
+  midiNote: number,
+  velocity = 100,
+): Sf2Zone | null {
+  return selectZonesForNote(preset, midiNote, velocity, 1)[0] ?? null;
 }
 
 function findPreset(

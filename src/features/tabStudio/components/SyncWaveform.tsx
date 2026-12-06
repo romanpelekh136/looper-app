@@ -11,6 +11,7 @@ import {
 import { ZoomIn, ZoomOut } from 'lucide-react';
 import { snapTimeToOnset } from '../../../lib/tab/onsets';
 import {
+  computeVisibleTabHits,
   fitViewportToRange,
   removeSyncPoint,
   shiftSyncPoints,
@@ -26,6 +27,7 @@ import {
 import { resampleWaveformViewport } from '../../../lib/waveform';
 import type {
   AudioOverviewData,
+  ChordShape,
   NormalizedTabBar,
   StudioSyncPoint,
   WaveformWindowData,
@@ -37,8 +39,11 @@ export interface SyncWaveformProps {
   isLoadingOverview: boolean;
   isLoadingWindow: boolean;
   bars: NormalizedTabBar[];
+  shapes?: Record<string, ChordShape>;
+  tuning?: readonly string[];
   selectedBars: number[];
   activeBarNumber: number | null;
+  activeEventIndex?: number;
   syncPoints: StudioSyncPoint[];
   bpmOverride?: number;
   snapEnabled: boolean;
@@ -95,8 +100,12 @@ type DragState =
     };
 
 const TOP_LANE_H = 24;
-const BOTTOM_RULER_H = 20;
-const MAIN_HEIGHT_PX = 200;
+const WAVE_TOP = TOP_LANE_H;
+const WAVE_BOTTOM = 148;
+const HITS_TOP = WAVE_BOTTOM;
+const HITS_BOTTOM = 226;
+const BOTTOM_RULER_H = 22;
+const MAIN_HEIGHT_PX = HITS_BOTTOM + BOTTOM_RULER_H; // 248
 const MINIMAP_HEIGHT_PX = 34;
 
 function formatRulerTime(sec: number): string {
@@ -114,6 +123,8 @@ export function SyncWaveform({
   isLoadingOverview,
   isLoadingWindow,
   bars,
+  shapes,
+  tuning,
   selectedBars,
   activeBarNumber,
   syncPoints,
@@ -137,18 +148,37 @@ export function SyncWaveform({
 
   const [widthPx, setWidthPx] = useState(680);
   const [dragTooltip, setDragTooltip] = useState<string | null>(null);
+  const [hoverZone, setHoverZone] = useState<'flag' | 'ruler' | 'body'>('body');
 
   const durationSec = overview?.durationSec ?? 0;
   const spans = useMemo(
     () => computeBarTrackSpans(bars, syncPoints, bpmOverride),
     [bars, syncPoints, bpmOverride],
   );
+  const barByNumber = useMemo(() => {
+    const m = new Map<number, NormalizedTabBar>();
+    for (const b of bars) m.set(b.number, b);
+    return m;
+  }, [bars]);
   const pinnedMap = useMemo(() => {
     const m = new Map<number, number>();
     for (const sp of syncPoints) m.set(sp.bar, sp.timeSec);
     return m;
   }, [syncPoints]);
   const selectedSet = useMemo(() => new Set(selectedBars), [selectedBars]);
+
+  const visibleHits = useMemo(
+    () =>
+      computeVisibleTabHits(
+        bars,
+        spans,
+        viewport.viewStartSec,
+        viewport.viewEndSec,
+        shapes,
+        tuning,
+      ),
+    [bars, spans, viewport.viewStartSec, viewport.viewEndSec, shapes, tuning],
+  );
 
   // Observe container width for crisp canvas rendering
   useEffect(() => {
@@ -248,10 +278,9 @@ export function SyncWaveform({
 
       const w = Math.max(120, widthPx);
       const h = MAIN_HEIGHT_PX;
-      const waveTop = TOP_LANE_H;
-      const waveBottom = h - BOTTOM_RULER_H;
-      const waveH = waveBottom - waveTop;
-      const midY = waveTop + waveH * 0.5;
+      const waveH = WAVE_BOTTOM - WAVE_TOP;
+      const hitsH = HITS_BOTTOM - HITS_TOP;
+      const midY = WAVE_TOP + waveH * 0.5;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -266,9 +295,11 @@ export function SyncWaveform({
       ctx.fillStyle = '#eceae4';
       ctx.fillRect(0, 0, w, TOP_LANE_H);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, waveTop, w, waveH);
+      ctx.fillRect(0, WAVE_TOP, w, waveH);
+      ctx.fillStyle = '#f8f7f3';
+      ctx.fillRect(0, HITS_TOP, w, hitsH);
       ctx.fillStyle = '#e8e6df';
-      ctx.fillRect(0, waveBottom, w, BOTTOM_RULER_H);
+      ctx.fillRect(0, HITS_BOTTOM, w, BOTTOM_RULER_H);
 
       const vStart = viewport.viewStartSec;
       const vEnd = viewport.viewEndSec;
@@ -280,7 +311,7 @@ export function SyncWaveform({
         ctx.fillText(
           isLoadingOverview
             ? 'Extracting audio waveform via ffmpeg...'
-            : 'Select a cached Library song or Local MP3/WAV/FLAC file above to visualize peaks.',
+            : 'Choose a cached Library song or local MP3/WAV/FLAC file above.',
           14,
           midY + 4,
         );
@@ -290,20 +321,28 @@ export function SyncWaveform({
 
       const secToX = (sec: number) => ((sec - vStart) / vSpan) * w;
 
-      // Highlight selected cycle bars inside waveform body
-      for (const s of spans) {
-        if (!selectedSet.has(s.barNumber)) continue;
-        if (s.trackEndSec < vStart || s.trackStartSec > vEnd) continue;
+      // Lane 3 alternating bar backgrounds + cycle highlight across Lane 2 and Lane 3
+      spans.forEach((s, idx) => {
+        if (s.trackEndSec < vStart || s.trackStartSec > vEnd) return;
         const x0 = Math.max(0, secToX(s.trackStartSec));
         const x1 = Math.min(w, secToX(s.trackEndSec));
-        ctx.fillStyle =
-          s.barNumber === activeBarNumber
-            ? 'rgba(10, 36, 106, 0.12)'
-            : 'rgba(59, 130, 246, 0.08)';
-        ctx.fillRect(x0, waveTop, Math.max(1, x1 - x0), waveH);
-      }
+        const rectW = Math.max(1, x1 - x0);
 
-      // Centerline
+        if (idx % 2 === 1) {
+          ctx.fillStyle = '#f1efe8';
+          ctx.fillRect(x0, HITS_TOP, rectW, hitsH);
+        }
+
+        if (selectedSet.has(s.barNumber)) {
+          ctx.fillStyle =
+            s.barNumber === activeBarNumber
+              ? 'rgba(10, 36, 106, 0.11)'
+              : 'rgba(59, 130, 246, 0.06)';
+          ctx.fillRect(x0, WAVE_TOP, rectW, waveH + hitsH);
+        }
+      });
+
+      // Waveform centerline
       ctx.fillStyle = '#d4d0c8';
       ctx.fillRect(0, Math.round(midY), w, 1);
 
@@ -343,32 +382,41 @@ export function SyncWaveform({
       const barW = colW > 1.8 ? colW - 0.3 : Math.max(1, colW);
       const halfH = waveH * 0.44;
 
-      ctx.fillStyle = 'rgba(36, 75, 138, 0.44)';
+      ctx.fillStyle = 'rgba(36, 75, 138, 0.42)';
       for (let i = 0; i < colCount; i++) {
         const ph = Math.max(0.75, sampled.peaks[i] * halfH);
         ctx.fillRect(i * colW, midY - ph, barW, ph * 2);
       }
 
-      ctx.fillStyle = 'rgba(10, 36, 106, 0.85)';
+      ctx.fillStyle = 'rgba(10, 36, 106, 0.84)';
       for (let i = 0; i < colCount; i++) {
         const rh = Math.max(0.5, sampled.rms[i] * halfH);
         ctx.fillRect(i * colW, midY - rh, barW, rh * 2);
       }
 
-      // Draw detected onset ticks along bottom of waveform body
+      // Draw detected song onset ticks along bottom of waveform lane
       if (snapEnabled && onsets.length > 0) {
         ctx.fillStyle = 'rgba(217, 119, 6, 0.72)';
         for (const t of onsets) {
           if (t < vStart || t > vEnd) continue;
           const ox = secToX(t);
-          ctx.fillRect(Math.round(ox), waveBottom - 7, 1.5, 7);
+          ctx.fillRect(Math.round(ox), WAVE_BOTTOM - 7, 1.5, 7);
         }
       }
 
-      // Draw bar vertical dividers & top flag hitboxes
+      // Draw vertical sightlines from visible Tab hits straight through Original Audio lane
+      for (const hit of visibleHits) {
+        if (hit.startSec < vStart || hit.startSec > vEnd) continue;
+        const hx = secToX(hit.startSec);
+        ctx.fillStyle = hit.isChord
+          ? 'rgba(217, 119, 6, 0.32)'
+          : 'rgba(15, 118, 110, 0.28)';
+        ctx.fillRect(Math.round(hx), WAVE_TOP, 1, waveH);
+      }
+
+      // Draw bar vertical dividers, beat subdivisions, and top bar flags
       const nextHitboxes: BarFlagHitbox[] = [];
       let lastLabelX = -100;
-      ctx.font = 'bold 10px Cascadia Mono, Consolas, monospace';
 
       for (const s of spans) {
         if (s.trackEndSec < vStart || s.trackStartSec > vEnd) continue;
@@ -376,19 +424,26 @@ export function SyncWaveform({
         const barPxW = Math.max(1, secToX(s.trackEndSec) - x);
         const isPinned = pinnedMap.has(s.barNumber);
         const isActive = s.barNumber === activeBarNumber;
+        const barObj = barByNumber.get(s.barNumber);
+        const beatsInBar = Math.max(1, barObj?.timeSignature[0] ?? 4);
 
-        // Beat grid lines if bar is wide enough
-        if (barPxW >= 68) {
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+        // Beat grid lines across both Lane 2 and Lane 3 using actual time signature
+        if (barPxW >= 42) {
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
           ctx.lineWidth = 1;
           ctx.setLineDash([2, 3]);
-          for (let b = 1; b < 4; b++) {
-            const bx = x + (barPxW * b) / 4;
+          for (let b = 1; b < beatsInBar; b++) {
+            const bx = x + (barPxW * b) / beatsInBar;
             if (bx >= 0 && bx <= w) {
               ctx.beginPath();
-              ctx.moveTo(Math.round(bx) + 0.5, waveTop);
-              ctx.lineTo(Math.round(bx) + 0.5, waveBottom);
+              ctx.moveTo(Math.round(bx) + 0.5, WAVE_TOP);
+              ctx.lineTo(Math.round(bx) + 0.5, HITS_BOTTOM);
               ctx.stroke();
+              if (barPxW >= 90) {
+                ctx.fillStyle = '#64748b';
+                ctx.font = '9px Cascadia Mono, Consolas, monospace';
+                ctx.fillText(String(b + 1), bx + 3, WAVE_BOTTOM - 4);
+              }
             }
           }
           ctx.setLineDash([]);
@@ -399,16 +454,22 @@ export function SyncWaveform({
             ? '#b45309'
             : isActive
               ? '#0a246a'
-              : 'rgba(15, 23, 42, 0.32)';
+              : 'rgba(15, 23, 42, 0.35)';
           ctx.lineWidth = isPinned ? 1.75 : 1;
           ctx.beginPath();
           ctx.moveTo(Math.round(x) + 0.5, TOP_LANE_H);
-          ctx.lineTo(Math.round(x) + 0.5, waveBottom);
+          ctx.lineTo(Math.round(x) + 0.5, HITS_BOTTOM);
           ctx.stroke();
 
           if (isPinned || x - lastLabelX >= 24) {
-            const label = isPinned ? `${s.barNumber}*` : String(s.barNumber);
-            const flagW = Math.max(22, label.length * 7 + 8);
+            const baseLabel = isPinned ? `${s.barNumber}*` : String(s.barNumber);
+            const chordSuffix =
+              barObj?.chord && barPxW >= 110 && !barObj.chord.includes('->')
+                ? ` ${barObj.chord}`
+                : '';
+            const label = `${baseLabel}${chordSuffix}`;
+            ctx.font = 'bold 10px Cascadia Mono, Consolas, monospace';
+            const flagW = Math.max(22, label.length * 6.6 + 8);
             const flagX = Math.max(0, Math.min(w - flagW, x - 2));
 
             ctx.fillStyle = isPinned
@@ -436,10 +497,79 @@ export function SyncWaveform({
       }
       flagHitboxesRef.current = nextHitboxes;
 
+      // Lane 3: Synthesized Tab Guitar Hits (Attack impulse + sustain block + readable tag)
+      const hitBaseY = HITS_BOTTOM - 8;
+      const maxHitH = hitsH - 20;
+      let lastHitTextRight = -50;
+
+      for (const hit of visibleHits) {
+        const hx0 = secToX(hit.startSec);
+        const hx1 = secToX(hit.sustainEndSec);
+        if (hx1 < -4 || hx0 > w + 4) continue;
+
+        const blockW = Math.max(3, hx1 - hx0);
+        const peakH = Math.round(maxHitH * (0.48 + hit.strength * 0.48));
+        const isPlayheadInside =
+          livePlayheadSec !== null &&
+          livePlayheadSec >= hit.startSec &&
+          livePlayheadSec < hit.endSec;
+
+        const mainColor = isPlayheadInside
+          ? '#0a246a'
+          : hit.hasBend || hit.hasHarmonic
+            ? '#6d28d9'
+            : hit.stroke === 'up'
+              ? '#0f766e'
+              : hit.isChord
+                ? '#d97706'
+                : '#2563eb';
+
+        const fillAlpha = isPlayheadInside ? 'rgba(10, 36, 106, 0.26)' : hit.stroke === 'up' ? 'rgba(15, 118, 110, 0.16)' : hit.hasBend || hit.hasHarmonic ? 'rgba(109, 40, 217, 0.16)' : 'rgba(217, 119, 6, 0.18)';
+
+        // Tapering sustain body polygon
+        const sustainTailH = Math.max(6, Math.round(peakH * 0.28));
+        ctx.fillStyle = fillAlpha;
+        ctx.beginPath();
+        ctx.moveTo(hx0, hitBaseY);
+        ctx.lineTo(hx0, hitBaseY - peakH);
+        ctx.lineTo(hx0 + Math.max(3, blockW - 1), hitBaseY - sustainTailH);
+        ctx.lineTo(hx0 + Math.max(3, blockW - 1), hitBaseY);
+        ctx.closePath();
+        ctx.fill();
+
+        // Crisp transient attack spike
+        ctx.fillStyle = mainColor;
+        ctx.fillRect(Math.round(hx0), hitBaseY - peakH, Math.min(3, Math.max(2, blockW)), peakH);
+
+        // Bottom contact line for sustain
+        ctx.fillRect(Math.round(hx0), hitBaseY - 2, Math.max(2, blockW - 1), 2);
+
+        // Concise hit label when zoomed in cleanly
+        if (blockW >= 24 && hx0 >= lastHitTextRight + 4 && hx0 < w - 18) {
+          ctx.font = 'bold 10px Cascadia Mono, Consolas, monospace';
+          ctx.fillStyle = isPlayheadInside ? '#0a246a' : '#1e293b';
+          const textW = Math.min(blockW - 4, hit.label.length * 6.5);
+          ctx.fillText(hit.label, hx0 + 4, HITS_TOP + 13);
+          lastHitTextRight = hx0 + 4 + textW;
+        }
+      }
+
+      // Corner lane tags (subtle, unobtrusive)
+      ctx.font = 'bold 9px Tahoma, sans-serif';
+      ctx.fillStyle = 'rgba(236, 234, 228, 0.88)';
+      ctx.fillRect(4, WAVE_TOP + 3, 74, 14);
+      ctx.fillRect(4, HITS_TOP + 3, 82, 14);
+      ctx.fillStyle = '#334155';
+      ctx.fillText('Original Audio', 8, WAVE_TOP + 13);
+      ctx.fillText('Tab Guitar Hits', 8, HITS_TOP + 13);
+
       // Lane borders
       ctx.fillStyle = '#808080';
       ctx.fillRect(0, TOP_LANE_H - 1, w, 1);
-      ctx.fillRect(0, waveBottom, w, 1);
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillRect(0, WAVE_BOTTOM - 1, w, 1);
+      ctx.fillStyle = '#808080';
+      ctx.fillRect(0, HITS_BOTTOM, w, 1);
 
       // Bottom time ruler ticks
       const tickTarget = Math.max(3, Math.floor(w / 95));
@@ -449,19 +579,18 @@ export function SyncWaveform({
         niceSteps.find((st) => st >= rawStep) ?? Math.ceil(rawStep / 30) * 30;
       const firstTick = Math.ceil(vStart / stepSec) * stepSec;
       ctx.font = '10px Cascadia Mono, Consolas, monospace';
-      ctx.fillStyle = '#303030';
 
       for (let t = firstTick; t <= vEnd + 1e-6; t += stepSec) {
         const tx = secToX(t);
         ctx.fillStyle = '#808080';
-        ctx.fillRect(Math.round(tx), waveBottom, 1, 5);
+        ctx.fillRect(Math.round(tx), HITS_BOTTOM, 1, 5);
         ctx.fillStyle = '#303030';
         if (tx < w - 34) {
-          ctx.fillText(formatRulerTime(t), tx + 3, h - 5);
+          ctx.fillText(formatRulerTime(t), tx + 3, h - 6);
         }
       }
 
-      // Preview cursor (static reference line for Play Raw Track / Mark Bar)
+      // Preview cursor (static reference line spanning Audio + Tab Hits)
       if (previewCursorSec >= vStart && previewCursorSec <= vEnd) {
         const cx = secToX(previewCursorSec);
         ctx.strokeStyle = '#0f766e';
@@ -469,12 +598,12 @@ export function SyncWaveform({
         ctx.setLineDash([4, 3]);
         ctx.beginPath();
         ctx.moveTo(cx, TOP_LANE_H);
-        ctx.lineTo(cx, waveBottom);
+        ctx.lineTo(cx, HITS_BOTTOM);
         ctx.stroke();
         ctx.setLineDash([]);
       }
 
-      // Live playback cursor
+      // Live playback cursor spanning all lanes
       if (
         livePlayheadSec !== null &&
         livePlayheadSec >= vStart &&
@@ -485,7 +614,7 @@ export function SyncWaveform({
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(px, 0);
-        ctx.lineTo(px, waveBottom);
+        ctx.lineTo(px, HITS_BOTTOM);
         ctx.stroke();
       }
     },
@@ -497,11 +626,13 @@ export function SyncWaveform({
       durationSec,
       isLoadingOverview,
       spans,
+      barByNumber,
       selectedSet,
       activeBarNumber,
       pinnedMap,
       snapEnabled,
       onsets,
+      visibleHits,
       previewCursorSec,
     ],
   );
@@ -515,7 +646,7 @@ export function SyncWaveform({
     drawMainCanvas(playheadTrackTimeRef.current);
   }, [drawMainCanvas, playheadTrackTimeRef]);
 
-  // Animate 60 FPS playhead while playing raw preview or tab overlay
+  // Animate 60 FPS playhead while playing raw track or tab overlay
   useEffect(() => {
     if (!isPlayingAny) {
       drawMainCanvas(null);
@@ -532,22 +663,26 @@ export function SyncWaveform({
 
   const handleWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
     if (!overview || durationSec <= 0) return;
+    e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
 
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.28 : 1 / 1.28;
-      onViewportChange(zoomSyncViewport(viewport, durationSec, ratio, factor));
+    // Horizontal wheel or Shift+Wheel pans; plain Wheel or Ctrl+Wheel zooms smoothly around cursor
+    const isHorizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    if (isHorizontal || e.shiftKey) {
+      if (viewport.zoom > 1.001) {
+        const delta = isHorizontal ? e.deltaX : e.deltaY;
+        const panSec =
+          ((delta / Math.max(1, rect.width)) *
+            (viewport.viewEndSec - viewport.viewStartSec)) *
+          0.85;
+        onViewportChange(panViewport(viewport, durationSec, panSec));
+      }
       return;
     }
 
-    if (viewport.zoom > 1.001) {
-      e.preventDefault();
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      const panSec = ((delta / Math.max(1, rect.width)) * (viewport.viewEndSec - viewport.viewStartSec)) * 0.8;
-      onViewportChange(panViewport(viewport, durationSec, panSec));
-    }
+    const factor = e.deltaY < 0 ? 1.28 : 1 / 1.28;
+    onViewportChange(zoomSyncViewport(viewport, durationSec, ratio, factor));
   };
 
   const handleMainPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -558,7 +693,7 @@ export function SyncWaveform({
     const y = e.clientY - rect.top;
     const w = Math.max(1, rect.width);
 
-    // Right-click on flag removes pin
+    // Right-click on flag unpins it
     if (e.button === 2) {
       if (y <= TOP_LANE_H) {
         const hit = flagHitboxesRef.current.find((hb) => x >= hb.x && x <= hb.x + hb.w);
@@ -603,15 +738,15 @@ export function SyncWaveform({
       }
     }
 
-    // 2) Bottom ruler: set preview cursor
-    if (y >= MAIN_HEIGHT_PX - BOTTOM_RULER_H) {
+    // 2) Bottom ruler: move preview cursor
+    if (y >= HITS_BOTTOM) {
       const clickSec =
         viewport.viewStartSec + (x / w) * (viewport.viewEndSec - viewport.viewStartSec);
       onSelectPreviewCursor(Math.max(0, Math.min(durationSec, Math.round(clickSec * 100) / 100)));
       return;
     }
 
-    // 3) Waveform body: drag whole bar grid horizontally
+    // 3) Audio or Tab Hits lane: drag whole bar grid horizontally
     const fallbackBar =
       syncPoints[0]?.bar ?? activeBarNumber ?? selectedBars[0] ?? bars[0]?.number ?? 1;
     const fallbackSpan = spans.find((s) => s.barNumber === fallbackBar) ?? spans[0];
@@ -635,7 +770,21 @@ export function SyncWaveform({
 
   const handleMainPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const drag = dragRef.current;
-    if (!drag || drag.kind === 'minimap' || drag.pointerId !== e.pointerId) return;
+    if (!drag) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      if (y <= TOP_LANE_H && flagHitboxesRef.current.some((hb) => x >= hb.x && x <= hb.x + hb.w)) {
+        setHoverZone('flag');
+      } else if (y >= HITS_BOTTOM) {
+        setHoverZone('ruler');
+      } else {
+        setHoverZone('body');
+      }
+      return;
+    }
+
+    if (drag.kind === 'minimap' || drag.pointerId !== e.pointerId) return;
 
     const dx = e.clientX - drag.startClientX;
     const spanSec = drag.viewSnapshot.viewEndSec - drag.viewSnapshot.viewStartSec;
@@ -687,9 +836,12 @@ export function SyncWaveform({
         effectiveDelta,
       );
       onChangeSyncPoints(nextPoints);
-      const shownAnchor = nextPoints.find((p) => p.bar === drag.fallbackBar)?.timeSec ?? nextPoints[0]?.timeSec ?? 0;
+      const shownAnchor =
+        nextPoints.find((p) => p.bar === drag.fallbackBar)?.timeSec ??
+        nextPoints[0]?.timeSec ??
+        0;
       setDragTooltip(
-        `Grid Anchor Bar ${drag.fallbackBar}: ${formatRulerTime(shownAnchor)}${didSnap ? ' [SNAP]' : ''}`,
+        `All Bars Anchor (#${drag.fallbackBar}): ${formatRulerTime(shownAnchor)}${didSnap ? ' [SNAP]' : ''}`,
       );
     }
   };
@@ -738,6 +890,8 @@ export function SyncWaveform({
   };
 
   const windowSpanSec = Math.max(0, viewport.viewEndSec - viewport.viewStartSec);
+  const canvasCursor =
+    hoverZone === 'flag' ? 'ew-resize' : hoverZone === 'ruler' ? 'pointer' : 'grab';
 
   return (
     <div className="sync-waveform-shell">
@@ -750,10 +904,11 @@ export function SyncWaveform({
             onClick={() =>
               onViewportChange(zoomSyncViewport(viewport, durationSec, 0.5, 1 / 1.6))
             }
-            title="Zoom out"
+            title="Zoom out waveform"
             aria-label="Zoom out"
           >
             <ZoomOut size={12} />
+            <span>Zoom Out</span>
           </button>
           <button
             type="button"
@@ -762,19 +917,20 @@ export function SyncWaveform({
             onClick={() =>
               onViewportChange(zoomSyncViewport(viewport, durationSec, 0.5, 1.6))
             }
-            title="Zoom in"
+            title="Zoom in waveform"
             aria-label="Zoom in"
           >
             <ZoomIn size={12} />
+            <span>Zoom In</span>
           </button>
           <button
             type="button"
             className="micro-btn"
             disabled={durationSec <= 0}
             onClick={fitSelectedCycle}
-            title="Zoom to fit active cycle bars"
+            title="Zoom to fit active loop bars"
           >
-            Fit Cycle
+            Zoom Loop
           </button>
           <button
             type="button"
@@ -783,7 +939,7 @@ export function SyncWaveform({
             onClick={() => onViewportChange(createFullViewport(durationSec))}
             title="Show entire song"
           >
-            Fit Song
+            Full Song
           </button>
           <span className="sync-zoom-readout mono-num">
             {durationSec > 0 ? `${windowSpanSec.toFixed(1)}s view` : '--'}
@@ -796,7 +952,7 @@ export function SyncWaveform({
             <span className="sync-drag-badge mono-num">{dragTooltip}</span>
           ) : (
             <span>
-              Drag wave: shift grid | Drag bar flag: pin bar | Right-click flag: unpin | Ctrl+Wheel: zoom
+              Drag wave or hits: shift all bars | Drag bar tag: pin 1 bar | Wheel: zoom
             </span>
           )}
         </div>
@@ -829,12 +985,12 @@ export function SyncWaveform({
         aria-label="Full song overview minimap"
       />
 
-      {/* Main Zoomable Waveform + Bar Grid */}
+      {/* Main Zoomable 4-Lane Waveform + Tab Hits Alignment Canvas */}
       <div ref={mainWrapRef} className="sync-main-canvas-wrap">
         <canvas
           ref={mainCanvasRef}
           className="sync-main-canvas"
-          style={{ height: `${MAIN_HEIGHT_PX}px` }}
+          style={{ height: `${MAIN_HEIGHT_PX}px`, cursor: canvasCursor }}
           onWheel={handleWheel}
           onContextMenu={(e) => e.preventDefault()}
           onPointerDown={handleMainPointerDown}

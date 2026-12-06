@@ -334,6 +334,16 @@
   gap: 2px;
 }
 
+.tab-play-btn {
+  min-width: 84px;
+  justify-content: center;
+}
+
+.tab-tone-btn {
+  min-width: 98px;
+  justify-content: center;
+}
+
 /* Mixer Popover */
 .tab-mixer-trigger {
   gap: 5px;
@@ -457,25 +467,73 @@
   gap: 4px;
 }
 
-/* Practice View Switcher & Compact Status */
-.tab-view-bar {
+.tab-sf-tip {
+  font-size: 10px;
+  color: #5c4200;
+  background-color: #fff8dc;
+  border: 1px solid #d4b96a;
+  padding: 3px 5px;
+  line-height: 1.3;
+}
+
+.tab-sf-banner {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  background-color: #fff8dc;
+  border-top: 1px solid #ffffff;
+  border-left: 1px solid #ffffff;
+  border-right: 1px solid #808080;
+  border-bottom: 1px solid #808080;
+  color: #5c4200;
+  font-size: 11px;
+  overflow: hidden;
+}
+
+.tab-sf-banner-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.tab-sf-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Practice View Switcher & Compact Status */
+.tab-view-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 26px;
+  min-height: 26px;
   padding: 2px 2px 0;
+  overflow: hidden;
 }
 
 .tab-view-switch {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .tab-view-hint {
   font-size: 10px;
   color: #404040;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tab-compact-status {
@@ -827,6 +885,10 @@
   box-shadow: inset 1px 1px 0 #404040;
 }
 
+.bar-grid.is-scoped {
+  min-height: 40px;
+}
+
 .bar-grid.is-expanded {
   max-height: 112px;
   overflow-y: auto;
@@ -1107,17 +1169,22 @@
 
 .strings-view-header {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  height: 26px;
+  min-height: 26px;
+  overflow: hidden;
 }
 
 .strings-chord-group {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex: 1;
 }
 
 .strings-chord-badge {
@@ -1126,27 +1193,37 @@
   color: #ffffff;
   font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .strings-fret-summary {
   font-size: 11px;
   font-weight: 700;
   color: #202020;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .strings-stroke-badge {
   padding: 1px 6px;
+  min-width: 58px;
+  text-align: center;
   font-size: 10px;
   font-weight: 700;
   background-color: #e8eef7;
   color: #0a246a;
   border: 1px solid #808080;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .beat-pills {
   display: flex;
   align-items: center;
   gap: 3px;
+  flex-shrink: 0;
 }
 
 .beat-pill {
@@ -1184,7 +1261,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 20px;
+  height: 22px;
 }
 
 .string-row.is-idle {
@@ -1238,8 +1315,12 @@
 
 .strings-tech-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 4px;
+  height: 24px;
+  min-height: 24px;
+  overflow: hidden;
 }
 
 .tech-pill {
@@ -1249,6 +1330,15 @@
   background-color: #fff8dc;
   color: #5c4200;
   border: 1px solid #b59b4c;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tech-pill.is-none {
+  background-color: #eceae4;
+  color: #6b6b6b;
+  border-color: #b8b4aa;
+  font-weight: 500;
 }
 
 /* Proportional Hit Cards */
@@ -1260,33 +1350,112 @@
 
 .hit-cards-header {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  height: 20px;
+  min-height: 20px;
+  overflow: hidden;
+}
+
+.hit-cards-title-group {
+  display: flex;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .hit-cards-title {
   font-size: 11px;
   font-weight: 700;
   color: #000000;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hit-cards-ts {
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  background-color: #eceae4;
+  color: #303030;
+  border: 1px solid #808080;
+  flex-shrink: 0;
+}
+
+.hit-cards-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hit-legend-chip {
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  border: 1px solid #808080;
+}
+
+.hit-legend-chip.is-down {
+  background-color: #e8eef7;
+  color: #0a246a;
+}
+
+.hit-legend-chip.is-up {
+  background-color: #e6f5f2;
+  color: #0f766e;
 }
 
 .hit-cards-hint {
   font-size: 10px;
   color: #505050;
+  white-space: nowrap;
 }
 
 .hit-cards-strip {
   display: flex;
+  align-items: stretch;
   gap: 4px;
   width: 100%;
+  height: 92px;
+  min-height: 92px;
+  padding: 4px;
+  background-color: #eceae4;
+  border-top: 2px solid #808080;
+  border-left: 2px solid #808080;
+  border-right: 1px solid #ffffff;
+  border-bottom: 1px solid #ffffff;
   overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.hit-beat-divider {
+  position: relative;
+  width: 10px;
+  flex: 0 0 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  border-left: 2px solid #94a3b8;
+  padding-left: 2px;
+  user-select: none;
+}
+
+.hit-beat-divider-num {
+  font-size: 9px;
+  font-weight: 700;
+  color: #64748b;
+  line-height: 1;
 }
 
 .hit-card-btn {
-  min-width: 42px;
-  padding: 5px 4px;
+  min-width: 66px;
+  height: 80px;
+  padding: 4px 5px 3px;
   background-color: #ffffff;
   color: #000000;
   border-top: 2px solid #ffffff;
@@ -1297,9 +1466,16 @@
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
+  justify-content: space-between;
+  overflow: hidden;
+}
+
+.hit-card-btn.is-down {
+  border-top-color: #dbe8fb;
+}
+
+.hit-card-btn.is-up {
+  background-color: #f6fbfa;
 }
 
 .hit-card-btn:hover {
@@ -1308,7 +1484,7 @@
 
 .hit-card-btn.is-rest {
   background-color: #ebe8df;
-  color: #555555;
+  color: #606060;
 }
 
 .hit-card-btn.is-active {
@@ -1321,25 +1497,180 @@
   box-shadow: none;
 }
 
-.hit-card-beat {
+.hit-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
   font-size: 10px;
-  opacity: 0.85;
+  line-height: 1;
+}
+
+.hit-card-beat {
+  font-weight: 700;
+  opacity: 0.88;
   white-space: nowrap;
 }
 
-.hit-card-arrow {
-  font-size: 14px;
+.hit-card-flag {
+  padding: 0 3px;
+  font-size: 9px;
   font-weight: 700;
-  line-height: 1.1;
+  background-color: #fef3c7;
+  color: #92400e;
+  border: 1px solid #d97706;
+  line-height: 1.2;
 }
 
-.hit-card-label {
-  font-size: 10px;
-  font-weight: 600;
+.hit-card-btn.is-active .hit-card-flag {
+  background-color: #ffffff;
+  color: #0a246a;
+  border-color: #ffffff;
+}
+
+.hit-card-main {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-height: 0;
+}
+
+.hit-card-chord-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   max-width: 100%;
+}
+
+.hit-card-chord-name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.hit-card-stroke-pill {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.hit-card-stroke-pill.is-down {
+  background-color: #dbe8fb;
+  color: #0a246a;
+}
+
+.hit-card-stroke-pill.is-up {
+  background-color: #ccf2ea;
+  color: #0f766e;
+}
+
+.hit-card-stroke-pill.is-neutral {
+  background-color: #eceae4;
+  color: #404040;
+}
+
+.hit-card-btn.is-active .hit-card-stroke-pill {
+  background-color: #ffffff;
+  color: #0a246a;
+}
+
+.hit-card-frets-sub {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.85;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hit-card-note-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
+}
+
+.hit-card-string-tag {
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background-color: #e8eef7;
+  color: #0a246a;
+  border: 1px solid #94a3b8;
+}
+
+.hit-card-btn.is-active .hit-card-string-tag {
+  background-color: #4f78c4;
+  color: #ffffff;
+  border-color: #ffffff;
+}
+
+.hit-card-fret-big {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.hit-card-rest-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  opacity: 0.78;
+}
+
+.hit-card-tech-rail {
+  width: 100%;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hit-card-tech-tag {
+  padding: 0 4px;
+  font-size: 9px;
+  font-weight: 700;
+  background-color: #fff8dc;
+  color: #7c2d12;
+  border: 1px solid #d97706;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.hit-card-btn.is-active .hit-card-tech-tag {
+  background-color: #fef3c7;
+  color: #0a246a;
+}
+
+.hit-card-dur-bar {
+  width: 100%;
+  height: 3px;
+  background-color: #d4d0c8;
+}
+
+.hit-card-btn.is-down .hit-card-dur-bar {
+  background-color: #93b4e6;
+}
+
+.hit-card-btn.is-up .hit-card-dur-bar {
+  background-color: #5eead4;
+}
+
+.hit-card-btn.is-active .hit-card-dur-bar {
+  background-color: #93c5fd;
 }
 
 /* Annotations Card */

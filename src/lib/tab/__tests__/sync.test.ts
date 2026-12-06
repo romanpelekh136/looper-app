@@ -4,6 +4,7 @@ import { createFullViewport } from '../../timelineZoom';
 import { normalizeTabProject } from '../format';
 import {
   computeTwoPointBpm,
+  computeVisibleTabHits,
   fitViewportToRange,
   removeSyncPoint,
   shiftSyncPoints,
@@ -108,5 +109,79 @@ describe('sync point helpers', () => {
       view = zoomSyncViewport(view, 220, 0.5, 1.8);
     }
     expect(view.viewEndSec - view.viewStartSec).toBeCloseTo(1.5, 2);
+  });
+
+  it('computes visible tab hits with sustain spans, rest exclusion, and viewport culling', () => {
+    const project: TabProject = {
+      schemaVersion: 1,
+      id: 'hits-test',
+      title: 'Hits Test',
+      artist: 'Tester',
+      track: { name: 'Guitar', tone: 'crunch' },
+      tuning: [...STANDARD_TUNING],
+      tempo: 120,
+      timeSignature: [4, 4],
+      shapes: {
+        Dm: {
+          name: '5-6-7',
+          notes: [
+            { s: 3, f: 7 },
+            { s: 2, f: 6 },
+            { s: 1, f: 5 },
+          ],
+        },
+      },
+      bars: [
+        {
+          number: 1,
+          chord: 'Dm',
+          events: [
+            { dur: 4, rest: true },
+            { dur: 4, shape: 'Dm', stroke: 'down', accent: true },
+            { dur: 4, shape: 'Dm', tie: true },
+            { dur: 4, notes: [{ s: 3, f: 7, harmonic: true }] },
+          ],
+        },
+        {
+          number: 2,
+          events: [{ dur: 1, notes: [{ s: 1, f: 12 }] }],
+        },
+      ],
+    };
+
+    const norm = normalizeTabProject(project);
+    // At 120 BPM, 1 beat = 0.5s, 1 bar = 2.0s; anchor Bar 1 at 10.0s
+    const spans = computeBarTrackSpans(norm.bars, [{ bar: 1, timeSec: 10.0 }]);
+    const hits = computeVisibleTabHits(norm.bars, spans, 9.8, 12.1, norm.shapes, norm.tuning);
+
+    // Bar 1 rest & pure-tie are excluded; hit 0 starts at 10.5s with sustain until 11.5s;
+    // hit 1 harmonic at 11.5s; Bar 2 starts at 12.0s (overlaps 12.1 window)
+    expect(hits).toHaveLength(3);
+    expect(hits[0]).toMatchObject({
+      barNumber: 1,
+      eventIndex: 1,
+      startSec: 10.5,
+      endSec: 11.0,
+      sustainEndSec: 11.5,
+      label: '↓Dm',
+      isChord: true,
+    });
+    expect(hits[1]).toMatchObject({
+      barNumber: 1,
+      eventIndex: 3,
+      startSec: 11.5,
+      label: 'G:◇7',
+      hasHarmonic: true,
+      isChord: false,
+    });
+    expect(hits[2]).toMatchObject({
+      barNumber: 2,
+      startSec: 12.0,
+      label: 'e:12',
+    });
+
+    // Viewport outside Bar 2 excludes Bar 2 hit
+    const onlyBar1 = computeVisibleTabHits(norm.bars, spans, 10.0, 11.9, norm.shapes, norm.tuning);
+    expect(onlyBar1).toHaveLength(2);
   });
 });

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Download,
   FileMusic,
   Info,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import {
   downloadSoundfont,
@@ -107,8 +109,10 @@ export function TabStudio({
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [soundfontList, setSoundfontList] = useState<SoundFontListResponse | null>(null);
   const [isDownloadingSf2, setIsDownloadingSf2] = useState(false);
+  const [downloadingPresetId, setDownloadingPresetId] = useState<string | null>(null);
   const [sf2DownloadPct, setSf2DownloadPct] = useState<number | null>(null);
   const [sf2ActionError, setSf2ActionError] = useState<string | null>(null);
+  const [sfBannerDismissed, setSfBannerDismissed] = useState(false);
 
   const {
     tabsDir,
@@ -130,7 +134,6 @@ export function TabStudio({
     setSelectedBars,
     toggleBarSelection,
     focusBarAndEvent,
-    stepActiveBar,
     setShapeAlternative,
     patchStudioState,
     saveCustomGroup,
@@ -267,6 +270,7 @@ export function TabStudio({
     async (presetId: string) => {
       if (!inTauri || isDownloadingSf2) return;
       setIsDownloadingSf2(true);
+      setDownloadingPresetId(presetId);
       setSf2DownloadPct(0);
       setSf2ActionError(null);
       try {
@@ -277,6 +281,7 @@ export function TabStudio({
         setSf2ActionError(err instanceof Error ? err.message : String(err));
       } finally {
         setIsDownloadingSf2(false);
+        setDownloadingPresetId(null);
         setSf2DownloadPct(null);
       }
     },
@@ -558,6 +563,7 @@ export function TabStudio({
                       soundfontLabel={soundfontLabel}
                       soundfontError={sf2ActionError ?? soundfontError}
                       downloadProgressPct={sf2DownloadPct}
+                      downloadingPresetId={downloadingPresetId}
                       isDownloading={isDownloadingSf2}
                       onSelectSoundfont={handleSelectSoundfont}
                       onDownloadPreset={(id) => void handleDownloadPresetSf2(id)}
@@ -611,8 +617,44 @@ export function TabStudio({
                   onSelectBars={(bars, focusBar) =>
                     setSelectedBars(bars, focusBar, 0)
                   }
-                  onStepActiveBar={stepActiveBar}
                 />
+
+                {inTauri &&
+                  soundfontList &&
+                  soundfontList.installed.length === 0 &&
+                  !sfBannerDismissed && (
+                    <div className="tab-sf-banner">
+                      <span className="tab-sf-banner-text">
+                        Using basic synth. Download real Fender Electric Guitar samples (~7 MB) for authentic sound:
+                      </span>
+                      <div className="tab-sf-banner-actions">
+                        <button
+                          type="button"
+                          className="micro-btn is-primary"
+                          disabled={isDownloadingSf2}
+                          onClick={() => void handleDownloadPresetSf2('freepats-fender-clean')}
+                        >
+                          <Download size={11} />
+                          <span>
+                            {isDownloadingSf2 && downloadingPresetId === 'freepats-fender-clean'
+                              ? sf2DownloadPct !== null
+                                ? `Downloading ${Math.round(sf2DownloadPct)}%`
+                                : 'Downloading...'
+                              : 'Download Fender Guitar (7 MB)'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-ghost-btn"
+                          onClick={() => setSfBannerDismissed(true)}
+                          title="Dismiss hint"
+                          aria-label="Dismiss SoundFont banner"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                 {audioSource && (
                   <MiniWaveformStrip
@@ -627,13 +669,9 @@ export function TabStudio({
                   />
                 )}
 
-                {(trackStatusText || trackError) && audioSource && (
-                  <div
-                    className={`tab-compact-status ${trackError ? 'is-error' : ''}`}
-                  >
-                    {trackError
-                      ? `Track error: ${trackError}`
-                      : `Track overlay: ${trackStatusText}`}
+                {trackError && audioSource && (
+                  <div className="tab-compact-status is-error" role="alert">
+                    Track error: {trackError}
                   </div>
                 )}
 
@@ -651,7 +689,7 @@ export function TabStudio({
                         setPracticeView('cards');
                       }}
                     >
-                      Strings + Cards
+                      Strings + Hits
                     </button>
                     <button
                       type="button"
@@ -671,14 +709,16 @@ export function TabStudio({
                         setPracticeView('split');
                       }}
                     >
-                      Split
+                      Both
                     </button>
                   </div>
 
                   <span className="tab-view-hint mono-num">
                     {audioSource
-                      ? `Original track linked${mixer.stereoSplit ? ' (Track L / Guitar R)' : ''}`
-                      : 'Synth mode - open Sync Track to overlay original song'}
+                      ? trackStatusText
+                        ? `Audio: ${trackStatusText}`
+                        : `Original audio linked${mixer.stereoSplit ? ' (Track L / Guitar R)' : ''}`
+                      : 'Synth mode - open Sync Audio to align with song'}
                   </span>
                 </div>
 
@@ -696,6 +736,8 @@ export function TabStudio({
                     <HitCards
                       bar={activeBar}
                       activeEventIndex={activeEventIndex}
+                      shapes={normalizedProject.shapes}
+                      tuning={normalizedProject.tuning}
                       onSelectEvent={(evIdx) => {
                         focusBarAndEvent(activeBar.number, evIdx, false);
                         if (!isPlaying) {

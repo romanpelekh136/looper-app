@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { AudioWaveform } from 'lucide-react';
-import { fitViewportToRange } from '../../../lib/tab/sync';
+import { computeVisibleTabHits, fitViewportToRange } from '../../../lib/tab/sync';
 import { computeBarTrackSpans } from '../../../lib/tab/timeline';
 import { resampleWaveformViewport } from '../../../lib/waveform';
 import type {
@@ -137,6 +137,20 @@ export function MiniWaveformStrip({
         }
       }
 
+      const selSpans = spans.filter((s) => selectedSet.has(s.barNumber));
+      const miniBars = selSpans
+        .map((s) => bars.find((b) => b.number === s.barNumber))
+        .filter((b): b is NormalizedTabBar => Boolean(b));
+      const hits = computeVisibleTabHits(miniBars, selSpans, vStart, vEnd);
+
+      ctx.fillStyle = 'rgba(217, 119, 6, 0.72)';
+      for (const hit of hits) {
+        if (hit.startSec < vStart || hit.startSec > vEnd) continue;
+        const hx = ((hit.startSec - vStart) / vSpan) * w;
+        const th = hit.isChord ? 8 : 5;
+        ctx.fillRect(Math.round(hx), h - th, 1.5, th);
+      }
+
       if (playheadSec !== null && playheadSec >= vStart && playheadSec <= vEnd) {
         const px = ((playheadSec - vStart) / vSpan) * w;
         ctx.strokeStyle = '#dc2626';
@@ -190,7 +204,7 @@ export function MiniWaveformStrip({
         title="Open interactive Sync Track waveform editor"
       >
         <AudioWaveform size={11} />
-        <span>Align</span>
+        <span>Sync Audio</span>
       </button>
     </div>
   );

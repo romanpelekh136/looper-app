@@ -3,6 +3,7 @@ export interface KsPluckMessage {
   startSample: number;
   freq: number;
   durationSec: number;
+  stringNumber?: number;
   velocity?: number;
   palmMute?: boolean;
   dead?: boolean;
@@ -35,6 +36,7 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < MAX_VOICES; i++) {
       this.voices.push({
         active: false,
+        stringNumber: 0,
         buf: new Float32Array(MAX_BUF),
         writeIdx: 0,
         prevOut: 0,
@@ -89,12 +91,22 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
   }
 
   triggerVoice(msg) {
+    const strNum = Number(msg.stringNumber) || 0;
+    if (strNum > 0) {
+      for (let i = 0; i < MAX_VOICES; i++) {
+        if (this.voices[i].active && this.voices[i].stringNumber === strNum) {
+          this.voices[i].stopping = true;
+        }
+      }
+    }
+
     const freq = Math.max(45, Math.min(2400, Number(msg.freq) || 220));
     const delayLen = Math.max(4, Math.min(MAX_BUF - 8, sampleRate / freq - 0.5));
     const initLen = Math.ceil(delayLen) + 4;
     const v = this.allocateVoice();
 
     v.active = true;
+    v.stringNumber = strNum;
     v.stopping = false;
     v.fadeOutMult = 1;
     v.ageSamples = 0;

@@ -115,7 +115,7 @@ export function TabTransportBar({
       <div className="tab-transport-center">
         <button
           type="button"
-          className={`studio-btn ${isPlaying ? 'is-active' : 'is-primary'}`}
+          className={`studio-btn tab-play-btn ${isPlaying ? 'is-active' : 'is-primary'}`}
           disabled={isRenderingTrack}
           onClick={(e) => {
             e.currentTarget.blur();
@@ -124,7 +124,7 @@ export function TabTransportBar({
           title="Play or stop tab loop (Space)"
         >
           {isPlaying ? <Square size={12} /> : <Play size={12} />}
-          <span>{isRenderingTrack ? 'Rendering...' : isPlaying ? 'Stop' : 'Play'}</span>
+          <span>{isRenderingTrack ? 'Loading...' : isPlaying ? 'Stop' : 'Play'}</span>
         </button>
 
         <div className="tab-speed-compact" role="group" aria-label="Playback speed">
@@ -136,7 +136,7 @@ export function TabTransportBar({
               onSpeedChange(clampSpeed(speed - 0.05));
             }}
             disabled={speed <= 0.4}
-            title="Decrease speed by 5%"
+            title="Slow down playback by 5%"
             aria-label="Slower 5%"
           >
             -5%
@@ -150,7 +150,7 @@ export function TabTransportBar({
               e.currentTarget.blur();
             }}
             aria-label="Speed preset"
-            title="Playback speed"
+            title="Playback speed without changing pitch"
           >
             {!isPreset && <option value={String(speedPct)}>{speedPct}%</option>}
             {SPEED_PRESETS.map((preset) => {
@@ -171,7 +171,7 @@ export function TabTransportBar({
               onSpeedChange(clampSpeed(speed + 0.05));
             }}
             disabled={speed >= 1.0}
-            title="Increase speed by 5%"
+            title="Speed up playback by 5%"
             aria-label="Faster 5%"
           >
             +5%
@@ -180,7 +180,7 @@ export function TabTransportBar({
 
         <button
           type="button"
-          className="micro-btn"
+          className="micro-btn tab-tone-btn"
           onClick={(e) => {
             e.currentTarget.blur();
             onToneChange({ tone: nextTone });
@@ -203,6 +203,7 @@ export function TabTransportBar({
               onModeChange('practice');
             }}
             aria-pressed={studioMode === 'practice'}
+            title="Practice bars, chords, and tabs"
           >
             <ListMusic size={11} />
             <span>Practice</span>
@@ -215,10 +216,10 @@ export function TabTransportBar({
               onModeChange('sync');
             }}
             aria-pressed={studioMode === 'sync'}
-            title="Attach and align original audio track on waveform"
+            title="Align tab beats with original song audio"
           >
             <AudioWaveform size={11} />
-            <span>Sync Track</span>
+            <span>Sync Audio</span>
             {hasTrack && <span className="tab-mixer-dot" aria-hidden="true" />}
           </button>
         </div>
@@ -230,10 +231,11 @@ export function TabTransportBar({
             e.currentTarget.blur();
             onToggleRight();
           }}
-          title={rightOpen ? 'Hide right panel (more room for guitar)' : 'Show Practice Groups & Review'}
+          title={rightOpen ? 'Hide Practice Groups & Notes panel' : 'Show Practice Groups & Notes panel'}
           aria-pressed={rightOpen}
         >
           {rightOpen ? <PanelRightClose size={12} /> : <PanelRightOpen size={12} />}
+          <span>Groups</span>
         </button>
       </div>
     </header>

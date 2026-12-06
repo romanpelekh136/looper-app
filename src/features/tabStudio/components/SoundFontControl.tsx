@@ -10,6 +10,7 @@ export interface SoundFontControlProps {
   soundfontLabel: string | null;
   soundfontError: string | null;
   downloadProgressPct: number | null;
+  downloadingPresetId: string | null;
   isDownloading: boolean;
   onSelectSoundfont: (fileName: string) => void;
   onDownloadPreset: (presetId: string) => void;
@@ -28,19 +29,35 @@ export function SoundFontControl({
   soundfontLabel,
   soundfontError,
   downloadProgressPct,
+  downloadingPresetId,
   isDownloading,
   onSelectSoundfont,
   onDownloadPreset,
   onImportLocal,
 }: SoundFontControlProps) {
   const installed = soundfontList?.installed ?? [];
-  const primaryPreset = soundfontList?.catalog[0] ?? {
-    id: 'generaluser-gs',
-    name: 'GeneralUser GS (Guitar + Bass + Drums)',
-    fileName: 'GeneralUser-GS.sf2',
-    sizeHintMb: 30,
-    installed: false,
-  };
+  const catalog = soundfontList?.catalog ?? [
+    {
+      id: 'freepats-fender-clean',
+      name: 'Fender Electric Guitar (Real Samples)',
+      fileName: 'FreePats-Fender-Electric.sf2',
+      sizeHintMb: 7,
+      installed: false,
+    },
+    {
+      id: 'generaluser-gs',
+      name: 'GeneralUser GS (GM Guitar + Bass + Drums)',
+      fileName: 'GeneralUser-GS.sf2',
+      sizeHintMb: 30,
+      installed: false,
+    },
+  ];
+  const uninstalledPresets = catalog.filter((p) => !p.installed);
+  const fenderPreset = catalog.find((p) => p.id === 'freepats-fender-clean');
+  const usingGeneralUserOnly =
+    selectedValue === 'GeneralUser-GS.sf2' &&
+    fenderPreset &&
+    !fenderPreset.installed;
 
   return (
     <div className="tab-sf-control">
@@ -71,32 +88,49 @@ export function SoundFontControl({
           <span className="is-ready">Active SF2: {soundfontLabel} + Cab IR</span>
         )}
         {soundfontStatus === 'synth' && (
-          <span>Active: Karplus-Strong + Cab IR (download SF2 for real samples)</span>
+          <span>Active: Karplus-Strong Synth (download Fender Guitar below)</span>
         )}
         {soundfontStatus === 'error' && (
           <span className="is-error">SF2 Error: {soundfontError ?? 'Failed'}</span>
         )}
       </div>
 
+      {usingGeneralUserOnly && (
+        <div className="tab-sf-tip">
+          Tip: Get Fender Electric Guitar (~7 MB) for cleaner crunch and distortion guitar tones.
+        </div>
+      )}
+
       <div className="tab-sf-actions">
-        {!primaryPreset.installed && (
-          <button
-            type="button"
-            className="micro-btn is-primary"
-            disabled={!inTauri || isDownloading}
-            onClick={() => onDownloadPreset(primaryPreset.id)}
-            title="Download real sampled GM/GS guitars, bass, and drums (~30 MB)"
-          >
-            <Download size={11} />
-            <span>
-              {isDownloading
-                ? downloadProgressPct !== null
-                  ? `Downloading ${Math.round(downloadProgressPct)}%`
-                  : 'Downloading...'
-                : `Get GeneralUser GS (~${primaryPreset.sizeHintMb} MB)`}
-            </span>
-          </button>
-        )}
+        {uninstalledPresets.map((preset, idx) => {
+          const isThisDownloading = isDownloading && downloadingPresetId === preset.id;
+          const shortLabel =
+            preset.id === 'freepats-fender-clean'
+              ? `Get Fender Electric Guitar (~${preset.sizeHintMb} MB)`
+              : preset.id === 'generaluser-gs'
+                ? `Get GeneralUser GS (~${preset.sizeHintMb} MB)`
+                : `Get ${preset.name} (~${preset.sizeHintMb} MB)`;
+
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              className={`micro-btn ${idx === 0 ? 'is-primary' : ''}`}
+              disabled={!inTauri || isDownloading}
+              onClick={() => onDownloadPreset(preset.id)}
+              title={preset.name}
+            >
+              <Download size={11} />
+              <span>
+                {isThisDownloading
+                  ? downloadProgressPct !== null
+                    ? `Downloading ${Math.round(downloadProgressPct)}%`
+                    : 'Downloading...'
+                  : shortLabel}
+              </span>
+            </button>
+          );
+        })}
 
         <button
           type="button"

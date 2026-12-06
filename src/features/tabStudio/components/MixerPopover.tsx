@@ -69,10 +69,10 @@ export function MixerPopover({
           setOpen((prev) => !prev);
         }}
         aria-expanded={open}
-        title="Audio mixer, chord fingerings, and guitar sound"
+        title="Soundfont, mixer levels, and chord fingerings"
       >
         <SlidersHorizontal size={12} />
-        <span>Mixer</span>
+        <span>Sound &amp; Mixer</span>
         {hasTrack && <span className="tab-mixer-dot" aria-hidden="true" />}
       </button>
 

@@ -3,6 +3,7 @@ import {
   parseSoundFont2,
   resolveTabSoundFontPresets,
   selectZoneForNote,
+  selectZonesForNote,
 } from '../sf2';
 
 function makeFourCc(text: string): number[] {
@@ -227,5 +228,116 @@ describe('SoundFont2 RIFF parser', () => {
     expect(resolved.tones.distortion.preDistorted).toBe(true);
     expect(resolved.bass?.program).toBe(33);
     expect(resolved.drums?.bank).toBe(128);
+  });
+
+  it('parses filter cutoff, decay/sustain envelope, local overrides, and multi-layer selection', () => {
+    const sampleFrames = 240;
+    const pcmBytes = new Uint8Array(sampleFrames * 2);
+    const pcmView = new DataView(pcmBytes.buffer);
+    for (let i = 0; i < sampleFrames; i++) {
+      pcmView.setInt16(i * 2, Math.round(Math.sin(i * 0.2) * 14000), true);
+    }
+
+    // 1 preset, 1 inst with 1 global zone + 2 local zones referencing 2 different samples
+    const phdr = new Uint8Array(2 * 38);
+    const phdrView = new DataView(phdr.buffer);
+    writeAsciiFixed(phdr, 0, 20, 'LayeredGuitar');
+    phdrView.setUint16(20, 0, true);
+    phdrView.setUint16(22, 0, true);
+    phdrView.setUint16(24, 0, true);
+    writeAsciiFixed(phdr, 38, 20, 'EOP');
+    phdrView.setUint16(38 + 24, 1, true);
+
+    const pbag = new Uint8Array(2 * 4);
+    new DataView(pbag.buffer).setUint16(4, 1, true);
+    const pgen = new Uint8Array(4);
+    new DataView(pgen.buffer).setUint16(0, 41, true);
+    new DataView(pgen.buffer).setUint16(2, 0, true);
+
+    const inst = new Uint8Array(2 * 22);
+    const instView = new DataView(inst.buffer);
+    writeAsciiFixed(inst, 0, 20, 'LayeredInst');
+    instView.setUint16(20, 0, true);
+    writeAsciiFixed(inst, 22, 20, 'EOI');
+    instView.setUint16(22 + 20, 3, true);
+
+    const ibag = new Uint8Array(4 * 4);
+    const ibagView = new DataView(ibag.buffer);
+    // Global zone: 2 gens (release=0tc, filterFc=9600 cents)
+    ibagView.setUint16(0, 0, true);
+    // Local zone 1: 4 gens (keyRange, decay=1200tc, sustain=250cb, sampleID=0)
+    ibagView.setUint16(4, 2, true);
+    // Local zone 2: 4 gens (keyRange, release=-1200tc override, filterFc=11400 override, sampleID=1)
+    ibagView.setUint16(8, 6, true);
+    ibagView.setUint16(12, 10, true);
+
+    const igen = new Uint8Array(10 * 4);
+    const gv = new DataView(igen.buffer);
+    const setGen = (idx: number, op: number, val: number, signed = false) => {
+      gv.setUint16(idx * 4, op, true);
+      if (signed) gv.setInt16(idx * 4 + 2, val, true);
+      else gv.setUint16(idx * 4 + 2, val, true);
+    };
+    setGen(0, 38, 0, true); // release = 0 -> 1.0s
+    setGen(1, 8, 9600, true); // initialFilterFc = 9600 cents
+
+    setGen(2, 43, (72 << 8) | 40); // keyRange 40..72
+    setGen(3, 36, 1200, true); // decay = 1200tc -> 2.0s
+    setGen(4, 37, 250); // sustain = 250cb -> 10^(-100/20) = 0.01? 10^(-0.4*250/20)=0.01? wait 250*0.4/20=5 -> 1e-5; let's use 50cb -> 0.1
+    setGen(4, 37, 50); // sustain = 50cb -> 10^(-1) = 0.1
+    setGen(5, 53, 0);
+
+    setGen(6, 43, (72 << 8) | 40);
+    setGen(7, 38, -1200, true); // overrides global 0 -> -1200tc = 0.5s (not 0 + (-1200) if additive, here result is same, let's verify filterFc overrides 9600 -> 11400!)
+    setGen(8, 8, 11400, true); // overrides global 9600 -> 11400 cents (if additive would clamp at 13500!)
+    setGen(9, 53, 1);
+
+    const shdr = new Uint8Array(3 * 46);
+    const sv = new DataView(shdr.buffer);
+    for (let s = 0; s < 2; s++) {
+      const off = s * 46;
+      writeAsciiFixed(shdr, off, 20, `S${s}`);
+      sv.setUint32(off + 20, 0, true);
+      sv.setUint32(off + 24, sampleFrames, true);
+      sv.setUint32(off + 36, 44100, true);
+      sv.setUint8(off + 40, 60);
+      sv.setUint16(off + 44, 1, true);
+    }
+    writeAsciiFixed(shdr, 2 * 46, 20, 'EOS');
+
+    const infoList = makeListChunk('INFO', [makeChunk('INAM', new TextEncoder().encode('EnvTest\0'))]);
+    const sdtaList = makeListChunk('sdta', [makeChunk('smpl', pcmBytes)]);
+    const pdtaList = makeListChunk('pdta', [
+      makeChunk('phdr', phdr),
+      makeChunk('pbag', pbag),
+      makeChunk('pmod', new Uint8Array(10)),
+      makeChunk('pgen', pgen),
+      makeChunk('inst', inst),
+      makeChunk('ibag', ibag),
+      makeChunk('imod', new Uint8Array(10)),
+      makeChunk('igen', igen),
+      makeChunk('shdr', shdr),
+    ]);
+    const bodyLen = 4 + infoList.length + sdtaList.length + pdtaList.length;
+    const out = new Uint8Array(8 + bodyLen);
+    out.set(makeFourCc('RIFF'), 0);
+    new DataView(out.buffer).setUint32(4, bodyLen, true);
+    out.set(makeFourCc('sfbk'), 8);
+    let pos = 12;
+    for (const chunk of [infoList, sdtaList, pdtaList]) {
+      out.set(chunk, pos);
+      pos += chunk.length;
+    }
+
+    const sf = parseSoundFont2(out.buffer);
+    const zones = selectZonesForNote(sf.presets[0], 60, 100, 2);
+    expect(zones).toHaveLength(2);
+    // Zone 0 inherited global filterFc 9600 cents (~2093 Hz) and has decay 2.0s & sustain 0.1
+    expect(zones[0].initialFilterFcHz).toBeCloseTo(8.176 * Math.pow(2, 9600 / 1200), 1);
+    expect(zones[0].decaySec).toBeCloseTo(2.0, 2);
+    expect(zones[0].sustainGain).toBeCloseTo(0.1, 3);
+    // Zone 1 overrode global 9600 -> 11400 cents (~5919 Hz) instead of summing 9600+11400
+    expect(zones[1].initialFilterFcHz).toBeCloseTo(8.176 * Math.pow(2, 11400 / 1200), 1);
+    expect(zones[1].releaseSec).toBeCloseTo(0.5, 2);
   });
 });

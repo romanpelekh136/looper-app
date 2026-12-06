@@ -1,7 +1,28 @@
-import type { NormalizedTabBar, StudioSyncPoint } from '../../types/tab';
+import type {
+  ChordShape,
+  NormalizedTabBar,
+  StrokeDirection,
+  StudioSyncPoint,
+} from '../../types/tab';
 import { createFullViewport, type TimelineViewport } from '../timelineZoom';
-import { TICKS_PER_QUARTER } from './ticks';
+import { STANDARD_TUNING, TICKS_PER_QUARTER } from './ticks';
 import type { BarTrackSpan } from './timeline';
+
+export interface VisibleSyncHit {
+  barNumber: number;
+  eventIndex: number;
+  beatLabel: string;
+  startSec: number;
+  endSec: number;
+  sustainEndSec: number;
+  label: string;
+  stroke?: StrokeDirection;
+  strength: number;
+  isChord: boolean;
+  hasBend: boolean;
+  hasHarmonic: boolean;
+  hasVibrato: boolean;
+}
 
 const MIN_SYNC_WINDOW_SEC = 1.5;
 const MAX_SYNC_ZOOM = 240;
@@ -239,4 +260,119 @@ export function fitViewportToRange(
     viewStartSec: nextStart,
     viewEndSec: nextEnd,
   };
+}
+
+function cleanHitShapeName(
+  shapeKey: string | undefined,
+  shapes?: Record<string, ChordShape>,
+): string | undefined {
+  if (!shapeKey) return undefined;
+  const match = /^([A-G][#b]?(?:m|maj|min|dim|aug|sus\d?|add\d?|\d)*)(?:_.*)?$/.exec(
+    shapeKey,
+  );
+  if (match && match[1]) return match[1];
+  return shapes?.[shapeKey]?.name ?? shapeKey.replace(/_/g, ' ');
+}
+
+/**
+ * Computes exact track timestamps for visible non-rest guitar attacks inside [viewStartSec, viewEndSec]
+ * so the Sync canvas can align synthesized hits directly against original audio transients.
+ */
+export function computeVisibleTabHits(
+  bars: readonly NormalizedTabBar[],
+  spans: readonly BarTrackSpan[],
+  viewStartSec: number,
+  viewEndSec: number,
+  shapes?: Record<string, ChordShape>,
+  tuning: readonly string[] = STANDARD_TUNING,
+): VisibleSyncHit[] {
+  if (
+    bars.length === 0 ||
+    spans.length === 0 ||
+    !Number.isFinite(viewStartSec) ||
+    !Number.isFinite(viewEndSec) ||
+    viewEndSec <= viewStartSec
+  ) {
+    return [];
+  }
+
+  const barMap = new Map<number, NormalizedTabBar>();
+  for (const b of bars) {
+    barMap.set(b.number, b);
+  }
+
+  const hits: VisibleSyncHit[] = [];
+
+  for (const span of spans) {
+    if (span.trackEndSec < viewStartSec || span.trackStartSec > viewEndSec) {
+      continue;
+    }
+    const bar = barMap.get(span.barNumber);
+    if (!bar || bar.durationTicks <= 0 || span.trackDurationSec <= 0) continue;
+
+    for (const ev of bar.events) {
+      if (ev.isRest || ev.isPureTieContinuation || ev.notes.length === 0) continue;
+
+      const startSec =
+        span.trackStartSec + (ev.startTick / bar.durationTicks) * span.trackDurationSec;
+      const endSec =
+        span.trackStartSec +
+        ((ev.startTick + ev.durationTicks) / bar.durationTicks) * span.trackDurationSec;
+      const sustainEndSec =
+        span.trackStartSec +
+        ((ev.startTick + ev.sustainTicks) / bar.durationTicks) * span.trackDurationSec;
+
+      if (sustainEndSec < viewStartSec || startSec > viewEndSec) continue;
+
+      const isChord = ev.notes.length >= 2;
+      const hasBend = ev.notes.some((n) => n.bend !== undefined);
+      const hasHarmonic = ev.notes.some((n) => n.harmonic === true);
+      const hasVibrato = ev.notes.some((n) => n.vibrato === true);
+      const hasAccent = ev.notes.some((n) => n.accent === true);
+
+      let label: string;
+      if (isChord) {
+        const prefix = ev.stroke === 'down' ? '↓' : ev.stroke === 'up' ? '↑' : '';
+        const name =
+          cleanHitShapeName(ev.shape, shapes) ??
+          (bar.chord && !bar.chord.includes('->') ? bar.chord : undefined) ??
+          [...ev.notes]
+            .sort((a, b) => a.s - b.s)
+            .map((n) => (n.dead ? 'x' : String(n.f)))
+            .join('-');
+        label = `${prefix}${name}`;
+      } else {
+        const n = ev.notes[0];
+        const rawPitch =
+          n.s === 1 && tuning.length >= 6
+            ? 'e'
+            : (tuning[tuning.length - n.s] ?? '').replace(/-?\d+$/, '') || `s${n.s}`;
+        const fretStr = n.dead ? 'x' : n.harmonic ? `◇${n.f}` : String(n.f);
+        label = `${rawPitch}:${fretStr}`;
+      }
+
+      const baseStrength = isChord
+        ? Math.min(1, 0.72 + ev.notes.length * 0.06)
+        : 0.6;
+      const strength = Math.min(1, baseStrength + (hasAccent ? 0.14 : 0));
+
+      hits.push({
+        barNumber: bar.number,
+        eventIndex: ev.index,
+        beatLabel: ev.beatLabel,
+        startSec,
+        endSec,
+        sustainEndSec,
+        label,
+        stroke: ev.stroke,
+        strength,
+        isChord,
+        hasBend,
+        hasHarmonic,
+        hasVibrato,
+      });
+    }
+  }
+
+  return hits;
 }

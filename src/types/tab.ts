@@ -288,19 +288,37 @@ export interface NormalizedTabProject {
   source?: TabSource;
 }
 
+export interface HitCardSingleNote {
+  stringNum: number;
+  stringPitch: string;
+  fretText: string;
+}
+
 export interface HitCard {
   eventIndex: number;
   mergedEventIndices: number[];
   startTick: number;
   durationTicks: number;
+  beatIndex: number;
   beatLabel: string;
   stroke?: StrokeDirection;
   isRest: boolean;
   strings: number[];
   label: string;
+  chordName?: string;
+  fretsSummary: string;
+  singleNote?: HitCardSingleNote;
+  isSustained: boolean;
   hasBend: boolean;
+  bendSemitones?: number;
   hasVibrato: boolean;
   hasSlide: boolean;
+  slideDir?: NoteSlide;
+  hasHarmonic: boolean;
+  hasPalmMute: boolean;
+  hasAccent: boolean;
+  hasDead: boolean;
+  hasLetRing: boolean;
   isTuplet: boolean;
 }
 

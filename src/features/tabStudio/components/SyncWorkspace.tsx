@@ -2,12 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import {
   Check,
   FolderOpen,
-  Hand,
   MapPin,
   Music,
   Play,
+  RotateCcw,
   Square,
-  Trash2,
   X,
 } from 'lucide-react';
 import { getWaveformWindow, pickLocalAudioFile } from '../../../lib/api';
@@ -16,7 +15,6 @@ import {
   computeTwoPointBpm,
   fitViewportToRange,
   shiftSyncPoints,
-  tapTimesToSyncPoints,
   upsertSyncPoint,
 } from '../../../lib/tab/sync';
 import { computeBarTrackSpans } from '../../../lib/tab/timeline';
@@ -104,10 +102,6 @@ export function SyncWorkspace({
     () => studioState?.syncPoints ?? [],
     [studioState?.syncPoints],
   );
-  const availableBars = useMemo(
-    () => project.bars.map((b) => b.number),
-    [project.bars],
-  );
   const effectiveBpm = studioState?.bpmOverride ?? project.tempo;
 
   const [bpmInput, setBpmInput] = useState(() => effectiveBpm.toFixed(2));
@@ -118,9 +112,6 @@ export function SyncWorkspace({
   );
   const [windowData, setWindowData] = useState<WaveformWindowData | null>(null);
   const [isLoadingWindow, setIsLoadingWindow] = useState(false);
-
-  const [tapMode, setTapMode] = useState(false);
-  const [tapTimes, setTapTimes] = useState<number[]>([]);
 
   const windowReqSeqRef = useRef(0);
   const lastFitKeyRef = useRef<string>('');
@@ -265,34 +256,7 @@ export function SyncWorkspace({
     updateSyncPoints,
   ]);
 
-  const handleTapDownbeat = useCallback(() => {
-    const t =
-      isRawPreviewPlaying && rawPreviewTimeSec !== null
-        ? rawPreviewTimeSec
-        : previewCursorSec;
-    setTapTimes((prev) => {
-      const nextTaps = [...prev, t];
-      const nextPoints = tapTimesToSyncPoints(
-        anchorBar,
-        availableBars,
-        nextTaps,
-        0.04,
-      );
-      if (nextPoints.length > 0) {
-        updateSyncPoints(nextPoints);
-      }
-      return nextTaps;
-    });
-  }, [
-    isRawPreviewPlaying,
-    rawPreviewTimeSec,
-    previewCursorSec,
-    anchorBar,
-    availableBars,
-    updateSyncPoints,
-  ]);
-
-  // Keyboard shortcuts local to Sync mode: M = mark anchor bar, T = tap beat
+  // Keyboard shortcut local to Sync mode: M = anchor active bar at cursor/playhead
   useEffect(() => {
     if (!audioSource) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -307,14 +271,11 @@ export function SyncWorkspace({
       if (e.code === 'KeyM' && !e.repeat) {
         e.preventDefault();
         handleMarkBarHere();
-      } else if (e.code === 'KeyT' && !e.repeat && tapMode) {
-        e.preventDefault();
-        handleTapDownbeat();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [audioSource, handleMarkBarHere, handleTapDownbeat, tapMode]);
+  }, [audioSource, handleMarkBarHere]);
 
   const handleSolveTwoPointBpm = () => {
     if (syncPoints.length < 2) return;
@@ -386,7 +347,7 @@ export function SyncWorkspace({
       <div className="tab-audio-row">
         <div className="tab-transport-group tab-source-controls">
           <Music size={12} className="tab-source-icon" />
-          <span className="tab-transport-label">Track:</span>
+          <span className="tab-transport-label">Song Audio:</span>
 
           <select
             className="tab-source-select"
@@ -394,7 +355,7 @@ export function SyncWorkspace({
             onChange={(e) => handleSelectLibrarySong(e.target.value)}
             aria-label="Select song from library"
           >
-            <option value="">-- No track (Guitar Synth only) --</option>
+            <option value="">-- Choose Library song (or Open File) --</option>
             {librarySongs.map((song) => {
               const isCached = cachedVideoIds.has(song.youtubeId);
               return (
@@ -413,7 +374,7 @@ export function SyncWorkspace({
             title="Choose local MP3, WAV, FLAC, or MP4 file from disk"
           >
             <FolderOpen size={11} />
-            <span>Local Audio...</span>
+            <span>Open File...</span>
           </button>
 
           {studioState?.audioLocalPath && (
@@ -430,46 +391,28 @@ export function SyncWorkspace({
               type="button"
               className="micro-btn"
               onClick={handleClearAudio}
-              title="Detach original track"
+              title="Detach song audio"
             >
               <X size={11} />
-              <span>Clear</span>
+              <span>Remove</span>
             </button>
           )}
         </div>
 
-        <div className="tab-transport-group">
-          {looperYoutubeId && (
-            <button
-              type="button"
-              className="micro-btn"
-              onClick={() => {
-                setPreviewCursorSec(looperCurrentTime);
-                updateSyncPoints(
-                  upsertSyncPoint(syncPoints, anchorBar, looperCurrentTime),
-                );
-              }}
-              title={`Anchor Bar ${anchorBar} at Looper position (${formatTime(looperCurrentTime)})`}
-            >
-              Use Looper ({formatTime(looperCurrentTime)})
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="studio-btn is-primary"
-            onClick={onDonePractice}
-          >
-            <Check size={12} />
-            <span>Done -&gt; Practice</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          className="studio-btn is-primary"
+          onClick={onDonePractice}
+        >
+          <Check size={12} />
+          <span>Back to Practice</span>
+        </button>
       </div>
 
       {isSelectedYoutubeUncached && (
         <div className="tab-overlay-notice is-warn">
           This Library song is not cached locally yet. Open it once in the Looper tab
-          to download/cache it, or pick a local MP3/WAV/FLAC file.
+          to download it, or choose a local MP3/WAV/FLAC file.
         </div>
       )}
 
@@ -479,11 +422,31 @@ export function SyncWorkspace({
         </div>
       )}
 
-      {/* Row 2: Quick Sync Actions + BPM */}
       {audioSource && (
         <>
+          {/* Row 2: Primary Playback, Pinning & BPM Controls */}
           <div className="tab-audio-row tab-audio-sync-row">
             <div className="tab-transport-group">
+              <button
+                type="button"
+                className={`studio-btn ${isPlaying ? 'is-active' : 'is-primary'}`}
+                disabled={isRenderingTrack}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onTogglePlayOverlay();
+                }}
+                title="Play original song + tab guitar together (Space)"
+              >
+                {isPlaying ? <Square size={12} /> : <Play size={12} />}
+                <span>
+                  {isRenderingTrack
+                    ? 'Loading...'
+                    : isPlaying
+                      ? 'Stop'
+                      : 'Play Together (Space)'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 className={`micro-btn ${isRawPreviewPlaying ? 'is-active' : ''}`}
@@ -495,12 +458,10 @@ export function SyncWorkspace({
                     onStartRawPreview(previewCursorSec);
                   }
                 }}
-                title="Listen to original track alone from cursor"
+                title="Listen to original track alone starting from teal cursor"
               >
                 {isRawPreviewPlaying ? <Square size={11} /> : <Play size={11} />}
-                <span>
-                  {isRawPreviewPlaying ? 'Stop Raw' : 'Play Raw Track'}
-                </span>
+                <span>{isRawPreviewPlaying ? 'Stop Track' : 'Listen Track Only'}</span>
               </button>
 
               <button
@@ -510,59 +471,8 @@ export function SyncWorkspace({
                 title={`Pin Bar ${anchorBar} at current playback or cursor time (Shortcut: M)`}
               >
                 <MapPin size={11} />
-                <span>Mark Bar #{anchorBar} Here (M)</span>
+                <span>Set Bar #{anchorBar} Here (M)</span>
               </button>
-
-              <button
-                type="button"
-                className={`micro-btn ${tapMode ? 'is-active' : ''}`}
-                onClick={() => {
-                  setTapMode((prev) => {
-                    const next = !prev;
-                    if (!next) setTapTimes([]);
-                    return next;
-                  });
-                }}
-                title="Toggle beat tap sync mode (press T on downbeats)"
-              >
-                <Hand size={11} />
-                <span>
-                  {tapMode ? `Tap Beats (T: ${tapTimes.length})` : 'Tap Beats'}
-                </span>
-              </button>
-
-              {tapMode && (
-                <button
-                  type="button"
-                  className="micro-btn"
-                  onClick={handleTapDownbeat}
-                  title="Tap downbeat (or press T)"
-                >
-                  Tap Now
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="micro-btn"
-                disabled={syncPoints.length < 2}
-                onClick={handleSolveTwoPointBpm}
-                title="Compute exact track BPM between first and last pinned bar"
-              >
-                2-Pt BPM
-              </button>
-
-              {syncPoints.length > 0 && (
-                <button
-                  type="button"
-                  className="micro-btn"
-                  onClick={() => updateSyncPoints([])}
-                  title="Remove all pinned sync markers"
-                >
-                  <Trash2 size={11} />
-                  <span>Clear Pins ({syncPoints.length})</span>
-                </button>
-              )}
             </div>
 
             <div className="tab-transport-group">
@@ -615,6 +525,7 @@ export function SyncWorkspace({
               >
                 +0.1
               </button>
+
               {studioState?.bpmOverride !== undefined && (
                 <button
                   type="button"
@@ -626,7 +537,26 @@ export function SyncWorkspace({
                 </button>
               )}
 
-              <label className="tab-check-label" title="Magnetic snap to drum/guitar transients (±60ms)">
+              <button
+                type="button"
+                className="micro-btn"
+                disabled={syncPoints.length < 2}
+                onClick={handleSolveTwoPointBpm}
+                title="Calculate exact song BPM from your pinned bars"
+              >
+                Auto BPM
+              </button>
+
+              <label className="tab-check-label" title="Put original song in left ear and tab guitar in right ear">
+                <input
+                  type="checkbox"
+                  checked={mixer.stereoSplit}
+                  onChange={(e) => onMixerChange({ stereoSplit: e.target.checked })}
+                />
+                <span>Track L / Guitar R</span>
+              </label>
+
+              <label className="tab-check-label" title="Magnetic snap to song drum/guitar hits (±60ms)">
                 <input
                   type="checkbox"
                   checked={snapEnabled}
@@ -634,6 +564,18 @@ export function SyncWorkspace({
                 />
                 <span>Snap</span>
               </label>
+
+              {syncPoints.length > 0 && (
+                <button
+                  type="button"
+                  className="micro-btn"
+                  onClick={() => updateSyncPoints([])}
+                  title="Clear all pinned sync markers"
+                >
+                  <RotateCcw size={11} />
+                  <span>Reset Sync</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -643,6 +585,8 @@ export function SyncWorkspace({
             isLoadingOverview={isLoadingOverview}
             isLoadingWindow={isLoadingWindow}
             bars={project.bars}
+            shapes={project.shapes}
+            tuning={project.tuning}
             selectedBars={selectedBars}
             activeBarNumber={activeBarNumber}
             syncPoints={syncPoints}
@@ -659,61 +603,52 @@ export function SyncWorkspace({
             onSelectBar={onSelectBar}
           />
 
-          {/* Bottom Audition & Fine Grid Nudge Row */}
+          {/* Bottom Fine-Tune Bar */}
           <div className="tab-audio-row tab-audio-sync-row">
             <div className="tab-transport-group">
-              <button
-                type="button"
-                className={`studio-btn ${isPlaying ? 'is-active' : 'is-primary'}`}
-                disabled={isRenderingTrack}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onTogglePlayOverlay();
-                }}
-              >
-                {isPlaying ? <Square size={12} /> : <Play size={12} />}
-                <span>
-                  {isRenderingTrack
-                    ? 'Rendering...'
-                    : isPlaying
-                      ? 'Stop Overlay'
-                      : 'Play Overlay (Space)'}
-                </span>
-              </button>
-
-              <span className="tab-transport-label">Shift Grid:</span>
+              <span className="tab-transport-label">Nudge All Bars:</span>
               <div className="tab-nudge-group">
-                {[-0.5, -0.1, -0.02, 0.02, 0.1, 0.5].map((delta) => (
+                {[
+                  { sec: -0.1, label: '-100ms' },
+                  { sec: -0.02, label: '-20ms' },
+                  { sec: 0.02, label: '+20ms' },
+                  { sec: 0.1, label: '+100ms' },
+                ].map((item) => (
                   <button
-                    key={delta}
+                    key={item.label}
                     type="button"
                     className="micro-btn mono-num"
                     onClick={() =>
                       updateSyncPoints(
-                        shiftSyncPoints(syncPoints, anchorBar, spans, delta),
+                        shiftSyncPoints(syncPoints, anchorBar, spans, item.sec),
                       )
                     }
                   >
-                    {delta > 0 ? `+${delta}s` : `${delta}s`}
+                    {item.label}
                   </button>
                 ))}
               </div>
-            </div>
 
-            <div className="tab-transport-group">
-              <label className="tab-check-label">
-                <input
-                  type="checkbox"
-                  checked={mixer.stereoSplit}
-                  onChange={(e) => onMixerChange({ stereoSplit: e.target.checked })}
-                />
-                <span>Track L / Guitar R</span>
-              </label>
-
-              {trackStatusText && (
-                <span className="tab-render-status mono-num">{trackStatusText}</span>
+              {looperYoutubeId && looperCurrentTime > 0 && (
+                <button
+                  type="button"
+                  className="micro-btn"
+                  onClick={() => {
+                    setPreviewCursorSec(looperCurrentTime);
+                    updateSyncPoints(
+                      upsertSyncPoint(syncPoints, anchorBar, looperCurrentTime),
+                    );
+                  }}
+                  title={`Anchor Bar ${anchorBar} at Looper position (${formatTime(looperCurrentTime)})`}
+                >
+                  Use Looper Time ({formatTime(looperCurrentTime)})
+                </button>
               )}
             </div>
+
+            {trackStatusText && (
+              <span className="tab-render-status mono-num">{trackStatusText}</span>
+            )}
           </div>
         </>
       )}

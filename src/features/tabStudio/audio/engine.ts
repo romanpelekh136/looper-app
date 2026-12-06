@@ -26,7 +26,10 @@ export interface BackingBufferInfo {
 
 const LOOKAHEAD_SEC = 0.14;
 const SCHEDULER_INTERVAL_MS = 25;
-const STRUM_SPREAD_SEC = 0.009;
+
+function strumSpreadFor(noteCount: number): number {
+  return noteCount >= 4 ? 0.013 : 0.01;
+}
 
 function slideSemitonesFor(slide: TabNote['slide']): number {
   if (!slide) return 0;
@@ -165,6 +168,8 @@ export class TabAudioEngine {
     project: NormalizedTabProject,
     startTimeSec: number,
     sustainSec: number,
+    staccato = false,
+    velocityScale = 1,
   ): void {
     if (!this.ctx || !this.amp) return;
     if (note.tie) return;
@@ -179,7 +184,7 @@ export class TabAudioEngine {
     if (freq === null) return;
 
     const ringDur = Math.max(0.14, sustainSec * 1.05);
-    const velocity = note.ghost ? 0.45 : note.accent ? 1.12 : 0.85;
+    const velocity = (note.ghost ? 0.45 : note.accent ? 1.12 : 0.85) * velocityScale;
 
     if (this.sf2Sampler) {
       const tone = this.activeMixer.tone;
@@ -197,6 +202,8 @@ export class TabAudioEngine {
         ringDur,
         {
           velocity,
+          stringNumber: note.s,
+          staccato,
           palmMute: note.palmMute,
           dead: note.dead,
           harmonic: note.harmonic,
@@ -218,6 +225,7 @@ export class TabAudioEngine {
         startSample: Math.round(startSample),
         freq,
         durationSec: ringDur,
+        stringNumber: note.s,
         velocity,
         palmMute: note.palmMute,
         dead: note.dead,
@@ -246,16 +254,35 @@ export class TabAudioEngine {
     eventAudioTime: number,
   ): void {
     const ev = evWrapper.event;
-    if (ev.isRest || ev.isPureTieContinuation || ev.notes.length === 0) return;
+    if (ev.isRest) {
+      if (this.ctx) {
+        this.sf2Sampler?.chokeAllStrings(this.ctx, eventAudioTime);
+      }
+      return;
+    }
+    if (ev.isPureTieContinuation || ev.notes.length === 0) return;
 
     const orderedNotes =
       ev.stroke === 'up'
         ? [...ev.notes].sort((a, b) => a.s - b.s)
         : [...ev.notes].sort((a, b) => b.s - a.s);
 
+    const spread = strumSpreadFor(orderedNotes.length);
+    const isStaccato = Boolean(
+      ev.durationTicks <= 480 && ev.notes.some((n) => n.accent && !n.letRing),
+    );
+
     orderedNotes.forEach((note, idx) => {
-      const pluckTime = eventAudioTime + idx * STRUM_SPREAD_SEC;
-      this.scheduleNotePluck(note, project, pluckTime, evWrapper.sustainRealSec);
+      const pluckTime = eventAudioTime + idx * spread;
+      const velocityScale = idx === 0 ? 1.04 : Math.max(0.86, 1 - idx * 0.04);
+      this.scheduleNotePluck(
+        note,
+        project,
+        pluckTime,
+        evWrapper.sustainRealSec,
+        isStaccato,
+        velocityScale,
+      );
     });
   }
 
@@ -577,8 +604,9 @@ export class TabAudioEngine {
         ? [...ev.notes].sort((a, b) => a.s - b.s)
         : [...ev.notes].sort((a, b) => b.s - a.s);
 
+    const spread = strumSpreadFor(orderedNotes.length);
     orderedNotes.forEach((note, idx) => {
-      this.scheduleNotePluck(note, project, now + idx * STRUM_SPREAD_SEC, sustainSec);
+      this.scheduleNotePluck(note, project, now + idx * spread, sustainSec);
     });
   }
 

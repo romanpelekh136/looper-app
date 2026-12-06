@@ -1,9 +1,11 @@
 import type {
   ChordShape,
   HitCard,
+  HitCardSingleNote,
   NormalizedTabBar,
   NormalizedTabEvent,
   NormalizedTabProject,
+  NoteSlide,
   StrokeDirection,
   TabBar,
   TabEvent,
@@ -12,6 +14,7 @@ import type {
   TimeSignature,
 } from '../../types/tab';
 import {
+  STANDARD_TUNING,
   barDurationTicks,
   eventDurationTicks,
   formatBeatPosition,
@@ -275,42 +278,129 @@ function defaultCardLabel(
   return [...strings].sort((a, b) => a - b).join('+');
 }
 
+function cleanShapeDisplayName(
+  shapeKey: string | undefined,
+  shapes?: Record<string, ChordShape>,
+): string | undefined {
+  if (!shapeKey) return undefined;
+  const match = /^([A-G][#b]?(?:m|maj|min|dim|aug|sus\d?|add\d?|\d)*)(?:_.*)?$/.exec(
+    shapeKey,
+  );
+  if (match && match[1]) {
+    return match[1];
+  }
+  const shapeObj = shapes?.[shapeKey];
+  if (shapeObj?.name) return shapeObj.name;
+  return shapeKey.replace(/_/g, ' ');
+}
+
+function formatFretSummary(notes: readonly TabNote[]): string {
+  if (notes.length === 0) return '';
+  return [...notes]
+    .sort((a, b) => a.s - b.s)
+    .map((n) => (n.dead ? 'x' : n.harmonic ? `◇${n.f}` : `${n.f}`))
+    .join('-');
+}
+
+function stringPitchLabel(stringNum: number, tuning: readonly string[]): string {
+  if (stringNum === 1 && tuning.length >= 6) return 'e';
+  const raw = tuning[tuning.length - stringNum] ?? '';
+  const stripped = raw.replace(/-?\d+$/, '');
+  return stripped || `s${stringNum}`;
+}
+
+function buildSingleNoteInfo(
+  notes: readonly TabNote[],
+  tuning: readonly string[],
+): HitCardSingleNote | undefined {
+  if (notes.length !== 1) return undefined;
+  const n = notes[0];
+  const base = n.dead ? 'x' : n.harmonic ? `◇${n.f}` : `${n.f}`;
+  return {
+    stringNum: n.s,
+    stringPitch: stringPitchLabel(n.s, tuning),
+    fretText: n.ghost ? `(${base})` : base,
+  };
+}
+
 /**
  * Builds proportional UI hit cards for a bar, merging pure-tie continuation events
  * into the preceding card.
  */
-export function buildHitCards(bar: NormalizedTabBar): HitCard[] {
+export function buildHitCards(
+  bar: NormalizedTabBar,
+  shapes?: Record<string, ChordShape>,
+  tuning: readonly string[] = STANDARD_TUNING,
+): HitCard[] {
   const cards: HitCard[] = [];
 
   for (const ev of bar.events) {
-    const hasBend = ev.notes.some((n) => n.bend !== undefined);
+    const bendNote = ev.notes.find((n) => n.bend !== undefined);
+    const hasBend = Boolean(bendNote);
     const hasVibrato = ev.notes.some((n) => n.vibrato === true);
-    const hasSlide = ev.notes.some((n) => n.slide !== undefined);
+    const slideNote = ev.notes.find((n) => n.slide !== undefined);
+    const hasSlide = Boolean(slideNote);
+    const hasHarmonic = ev.notes.some((n) => n.harmonic === true);
+    const hasPalmMute = ev.notes.some((n) => n.palmMute === true);
+    const hasAccent = ev.notes.some((n) => n.accent === true);
+    const hasDead = ev.notes.some((n) => n.dead === true);
+    const hasLetRing = ev.notes.some((n) => n.letRing === true);
 
     if (ev.isPureTieContinuation && cards.length > 0) {
       const prev = cards[cards.length - 1];
       prev.durationTicks += ev.durationTicks;
       prev.mergedEventIndices.push(ev.index);
+      prev.isSustained = true;
       prev.hasBend = prev.hasBend || hasBend;
+      if (prev.bendSemitones === undefined && bendNote?.bend) {
+        prev.bendSemitones = bendNote.bend.semitones;
+      }
       prev.hasVibrato = prev.hasVibrato || hasVibrato;
       prev.hasSlide = prev.hasSlide || hasSlide;
+      if (prev.slideDir === undefined && slideNote?.slide) {
+        prev.slideDir = slideNote.slide;
+      }
+      prev.hasHarmonic = prev.hasHarmonic || hasHarmonic;
+      prev.hasPalmMute = prev.hasPalmMute || hasPalmMute;
+      prev.hasAccent = prev.hasAccent || hasAccent;
+      prev.hasDead = prev.hasDead || hasDead;
+      prev.hasLetRing = prev.hasLetRing || hasLetRing;
       continue;
     }
 
     const strings = ev.notes.map((n) => n.s);
+    const chordName =
+      !ev.isRest && ev.notes.length >= 2
+        ? cleanShapeDisplayName(ev.shape, shapes) ??
+          (bar.chord && !bar.chord.includes('->') ? bar.chord : undefined)
+        : undefined;
+    const slideDir: NoteSlide | undefined = slideNote?.slide;
+
     cards.push({
       eventIndex: ev.index,
       mergedEventIndices: [ev.index],
       startTick: ev.startTick,
       durationTicks: ev.durationTicks,
+      beatIndex: ev.beatIndex,
       beatLabel: ev.beatLabel,
       stroke: ev.stroke,
       isRest: ev.isRest,
       strings,
       label: ev.label ?? defaultCardLabel(ev.isRest, strings, ev.stroke),
+      chordName,
+      fretsSummary: ev.isRest ? '' : formatFretSummary(ev.notes),
+      singleNote: ev.isRest ? undefined : buildSingleNoteInfo(ev.notes, tuning),
+      isSustained: ev.tiedToNext,
       hasBend,
+      bendSemitones: bendNote?.bend?.semitones,
       hasVibrato,
       hasSlide,
+      slideDir,
+      hasHarmonic,
+      hasPalmMute,
+      hasAccent,
+      hasDead,
+      hasLetRing,
       isTuplet: ev.tuplet !== undefined,
     });
   }
