@@ -323,10 +323,11 @@ export function validateTabProject(
     }
     if (
       input.track.tone !== undefined &&
+      input.track.tone !== 'clean' &&
       input.track.tone !== 'crunch' &&
-      input.track.tone !== 'clean'
+      input.track.tone !== 'distortion'
     ) {
-      addError(errors, 'track.tone', 'track.tone must be "crunch" or "clean"');
+      addError(errors, 'track.tone', 'track.tone must be "clean", "crunch", or "distortion"');
     }
   }
 

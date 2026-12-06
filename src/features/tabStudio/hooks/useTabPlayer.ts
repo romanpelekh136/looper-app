@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import {
   buildCycleTimeline,
   clampSpeed,
@@ -34,6 +34,7 @@ export interface UseTabPlayerOptions {
 export interface UseTabPlayerResult {
   isPlaying: boolean;
   playBeatIndex: number | null;
+  playheadTrackTimeRef: MutableRefObject<number | null>;
   speed: number;
   mixer: StudioMixerState;
   timeline: CycleTimeline | null;
@@ -71,6 +72,7 @@ export function useTabPlayer({
   const bufferCacheRef = useRef<Map<string, AudioBuffer>>(new Map());
   const playReqSeqRef = useRef(0);
   const isPlayingRef = useRef(false);
+  const playheadTrackTimeRef = useRef<number | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [playBeatIndex, setPlayBeatIndex] = useState<number | null>(null);
@@ -105,6 +107,7 @@ export function useTabPlayer({
     lastTabIdRef.current = tabId;
 
     engineRef.current?.stop();
+    playheadTrackTimeRef.current = null;
     setIsPlaying(false);
     setPlayBeatIndex(null);
     setTrackError(null);
@@ -141,6 +144,7 @@ export function useTabPlayer({
   const stop = useCallback(() => {
     playReqSeqRef.current += 1;
     engineRef.current?.stop();
+    playheadTrackTimeRef.current = null;
     setIsPlaying(false);
     setPlayBeatIndex(null);
     setIsRenderingTrack(false);
@@ -221,6 +225,7 @@ export function useTabPlayer({
     if (seq !== playReqSeqRef.current) return;
 
     await engine.start(timeline, project, backing, (pos) => {
+      playheadTrackTimeRef.current = pos.trackTimeSec;
       setPlayBeatIndex(pos.beatIndex);
       onPlayheadTick(pos.barNumber, pos.eventIndex, pos.beatIndex);
     });
@@ -303,6 +308,7 @@ export function useTabPlayer({
   return {
     isPlaying,
     playBeatIndex,
+    playheadTrackTimeRef,
     speed,
     mixer,
     timeline,

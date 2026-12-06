@@ -164,11 +164,13 @@ describe('buildCycleTimeline and locateCyclePosition', () => {
       eventIndex: 0,
       beatIndex: 1,
     });
+    expect(locateCyclePosition(timeline, 5.5)?.trackTimeSec).toBeCloseTo(146.75, 4);
     expect(locateCyclePosition(timeline, 12.5)).toMatchObject({
       barNumber: 53,
       cycleBarIndex: 0,
       eventIndex: 0,
     });
+    expect(locateCyclePosition(timeline, 12.5)?.trackTimeSec).toBeCloseTo(144.25, 4);
 
     // Root bass frequency falls in bass register [50, 135] Hz
     const bass = resolveRootBassFreq(norm.bars[1], STANDARD_TUNING, 0);

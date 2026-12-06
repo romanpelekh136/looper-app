@@ -59,6 +59,7 @@ export interface CyclePlayheadPosition {
   eventIndex: number;
   beatIndex: number;
   barProgress: number;
+  trackTimeSec: number;
 }
 
 export function clampSpeed(speed: number): number {
@@ -367,12 +368,17 @@ export function locateCyclePosition(
     }
   }
 
+  const trackTimeSec =
+    targetBar.trackStartSec +
+    barProgress * (targetBar.trackEndSec - targetBar.trackStartSec);
+
   return {
     barNumber: targetBar.bar.number,
     cycleBarIndex: targetBar.cycleIndex,
     eventIndex,
     beatIndex,
     barProgress,
+    trackTimeSec,
   };
 }
 

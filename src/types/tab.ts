@@ -4,7 +4,7 @@ export type TupletKind = 3 | 5 | 6;
 
 export type StrokeDirection = 'down' | 'up';
 
-export type GuitarTone = 'crunch' | 'clean';
+export type GuitarTone = 'clean' | 'crunch' | 'distortion';
 
 export type TimeSignatureDenominator = 2 | 4 | 8 | 16;
 

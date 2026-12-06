@@ -1,3 +1,4 @@
+pub mod audio_render;
 pub mod media_server;
 pub mod storage;
 pub mod tabs;
@@ -229,6 +230,26 @@ async fn write_studio_state(
     tabs::write_studio_state_in_dir(&tabs_dir, &tab_id, &studio_state).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn render_practice_audio(
+    state: State<'_, AppState>,
+    source: audio_render::AudioSourceKind,
+    start_sec: f64,
+    end_sec: f64,
+    speed: f64,
+) -> Result<audio_render::RenderPracticeAudioResult, String> {
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    audio_render::render_practice_audio(
+        &data_dir,
+        &state.media_server,
+        &source,
+        start_sec,
+        end_sec,
+        speed,
+    )
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
@@ -268,7 +289,8 @@ pub fn run() {
             list_tab_projects,
             read_tab_project,
             read_studio_state,
-            write_studio_state
+            write_studio_state,
+            render_practice_audio
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

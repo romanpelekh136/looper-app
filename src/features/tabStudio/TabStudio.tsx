@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ChevronLeft,
-  ChevronRight,
   FileMusic,
   Info,
-  Play,
   RefreshCw,
-  Square,
 } from 'lucide-react';
+import { renderPracticeAudio } from '../../lib/api';
 import { formatBarSelectionSummary } from '../../lib/tab/selection';
-import { SPEED_PRESETS } from '../../lib/tab/timeline';
-import type { ChordShapeNote } from '../../types/tab';
+import type { Song } from '../../types';
+import type { AudioSourceKind } from '../../types/tab';
+import { AudioOverlayPanel } from './components/AudioOverlayPanel';
 import { BarStrip } from './components/BarStrip';
 import { HitCards } from './components/HitCards';
 import { MiniTab } from './components/MiniTab';
+import { MixerPopover } from './components/MixerPopover';
 import { PracticeGroupsPanel } from './components/PracticeGroupsPanel';
 import { ReviewPanel } from './components/ReviewPanel';
 import { StringsView } from './components/StringsView';
 import { TabListPanel } from './components/TabListPanel';
+import { TabTransportBar, type TabStudioMode } from './components/TabTransportBar';
 import { useTabPlayer } from './hooks/useTabPlayer';
 import { useTabProject } from './hooks/useTabProject';
 import './tabStudio.css';
@@ -35,9 +35,16 @@ export interface TabStudioProps {
   active: boolean;
   modalOpen?: boolean;
   tabsFolder?: string;
+  librarySongs?: Song[];
+  cachedVideoIds?: ReadonlySet<string>;
+  looperCurrentTime?: number;
+  looperYoutubeId?: string | null;
   onOpenSettings: () => void;
   onStatusChange?: (status: TabStudioStatusSummary) => void;
 }
+
+type PracticeViewMode = 'cards' | 'tab' | 'split';
+type RightPaneTab = 'groups' | 'review';
 
 const TEXT_INPUT_TYPES = new Set([
   'text',
@@ -61,21 +68,27 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function formatFretGrip(notes: readonly ChordShapeNote[]): string {
-  return [...notes]
-    .sort((a, b) => b.s - a.s)
-    .map((n) => n.f)
-    .join('-');
-}
+const EMPTY_CACHED_SET = new Set<string>();
 
 export function TabStudio({
   inTauri,
   active,
   modalOpen = false,
   tabsFolder,
+  librarySongs = [],
+  cachedVideoIds = EMPTY_CACHED_SET,
+  looperCurrentTime = 0,
+  looperYoutubeId = null,
   onOpenSettings,
   onStatusChange,
 }: TabStudioProps) {
+  const [studioMode, setStudioMode] = useState<TabStudioMode>('practice');
+  const [practiceView, setPracticeView] = useState<PracticeViewMode>('cards');
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [leftAutoCollapsed, setLeftAutoCollapsed] = useState(false);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [rightTab, setRightTab] = useState<RightPaneTab>('groups');
+
   const {
     tabsDir,
     tabList,
@@ -107,6 +120,30 @@ export function TabStudio({
     tabsFolderKey: tabsFolder ?? '',
   });
 
+  // Auto-collapse left drawer once a single tab loads so the guitar workspace stays clean
+  useEffect(() => {
+    if (!leftAutoCollapsed && tabList.length === 1 && normalizedProject) {
+      setLeftOpen(false);
+      setLeftAutoCollapsed(true);
+    }
+  }, [leftAutoCollapsed, tabList.length, normalizedProject]);
+
+  const audioSource = useMemo<AudioSourceKind | null>(() => {
+    if (studioState?.audioLocalPath) {
+      return { kind: 'localFile', path: studioState.audioLocalPath };
+    }
+    const ytId = studioState?.audioYoutubeId ?? normalizedProject?.audio?.youtubeId;
+    if (ytId && cachedVideoIds.has(ytId)) {
+      return { kind: 'youtube', videoId: ytId };
+    }
+    return null;
+  }, [
+    studioState?.audioLocalPath,
+    studioState?.audioYoutubeId,
+    normalizedProject?.audio?.youtubeId,
+    cachedVideoIds,
+  ]);
+
   const handlePlayheadTick = useCallback(
     (barNumber: number, eventIndex: number) => {
       focusBarAndEvent(barNumber, eventIndex, false);
@@ -119,6 +156,9 @@ export function TabStudio({
     playBeatIndex,
     speed,
     mixer,
+    isRenderingTrack,
+    trackStatusText,
+    trackError,
     togglePlay,
     auditionEvent,
     setSpeed,
@@ -129,7 +169,8 @@ export function TabStudio({
     project: normalizedProject,
     studioState,
     selectedBars,
-    audioSource: null,
+    audioSource,
+    renderRegionAudio: renderPracticeAudio,
     onPatchStudioState: patchStudioState,
     onPlayheadTick: handlePlayheadTick,
   });
@@ -198,19 +239,32 @@ export function TabStudio({
   const activeHasValidationError = Boolean(
     loadError || (validationResult && !validationResult.valid),
   );
+  const uncertainCount = normalizedProject?.review.uncertain.length ?? 0;
+
+  const showLeftDrawer =
+    leftOpen || Boolean(listError) || tabList.length === 0 || activeHasValidationError;
 
   return (
-    <div className={`studio-body tab-studio-body ${!active ? 'is-tab-hidden' : ''}`}>
-      <TabListPanel
-        tabsDir={tabsDir}
-        items={tabList}
-        activeFileName={activeFileName}
-        activeHasValidationError={activeHasValidationError}
-        isLoading={isLoadingList || isLoadingProject}
-        onSelect={selectTabFile}
-        onRefresh={() => void refreshAll()}
-        onOpenSettings={onOpenSettings}
-      />
+    <div
+      className={`studio-body tab-studio-body ${!active ? 'is-tab-hidden' : ''}`}
+    >
+      {showLeftDrawer && (
+        <TabListPanel
+          tabsDir={tabsDir}
+          items={tabList}
+          activeFileName={activeFileName}
+          activeHasValidationError={activeHasValidationError}
+          isLoading={isLoadingList || isLoadingProject}
+          onSelect={(fileName) => {
+            selectTabFile(fileName);
+            if (tabList.length >= 1) {
+              setLeftOpen(false);
+            }
+          }}
+          onRefresh={() => void refreshAll()}
+          onOpenSettings={onOpenSettings}
+        />
+      )}
 
       <main className="editor-workspace tab-studio-workspace">
         {!inTauri ? (
@@ -288,256 +342,246 @@ export function TabStudio({
         ) : !normalizedProject || !activeBar ? (
           <div className="tab-empty-card">
             <RefreshCw size={20} className="spin-icon" />
-            <p>Loading tab project…</p>
+            <p>Loading tab project...</p>
           </div>
         ) : (
           <div className="tab-workspace-stack">
-            {/* Project header & transport preview */}
-            <header className="tab-panel tab-project-header">
-              <div className="tab-project-meta">
-                <div className="tab-project-title-row">
-                  <h1 className="tab-project-title">
-                    {normalizedProject.artist} - {normalizedProject.title}
-                  </h1>
-                  <span className="tab-track-pill">
-                    {normalizedProject.track.name} ({normalizedProject.track.tone})
-                  </span>
-                </div>
-                <div className="tab-project-specs mono-num">
-                  <span>{activeBar.tempo} BPM</span>
-                  <span>
-                    {activeBar.timeSignature[0]}/{activeBar.timeSignature[1]}
-                  </span>
-                  <span>Tuning: {normalizedProject.tuning.join(' ')}</span>
-                  {normalizedProject.capo > 0 && (
-                    <span>Capo {normalizedProject.capo}</span>
-                  )}
-                  <span>{normalizedProject.bars.length} bars</span>
-                </div>
-              </div>
-
-              <div className="tab-project-controls">
-                {shapeEntries.map(([shapeName, shape]) => {
-                  const totalAlts = 1 + (shape.alternatives?.length ?? 0);
-                  const currentAlt =
-                    (studioState?.shapeAlternatives?.[shapeName] ?? 0) % totalAlts;
-                  const nextAlt = (currentAlt + 1) % totalAlts;
-                  const gripNotes =
-                    currentAlt === 0
-                      ? shape.notes
-                      : shape.alternatives![currentAlt - 1];
-                  const gripLabel =
-                    currentAlt === 0 && shape.name
-                      ? shape.name
-                      : formatFretGrip(gripNotes);
-
-                  return (
-                    <button
-                      key={shapeName}
-                      type="button"
-                      className="studio-btn"
-                      onClick={() => void setShapeAlternative(shapeName, nextAlt)}
-                      title={`Switch ${shapeName} fingering`}
-                    >
-                      {shapeName}: {gripLabel}
-                    </button>
-                  );
-                })}
-
-                <div className="tab-step-group" role="group" aria-label="Step bars">
-                  <button
-                    type="button"
-                    className="micro-btn"
-                    onClick={() => stepActiveBar(-1)}
-                    title="Previous bar in cycle"
-                    aria-label="Previous bar"
-                  >
-                    <ChevronLeft size={13} />
-                  </button>
-                  <span className="tab-step-label mono-num">
-                    Bar {activeBar.number}
-                  </span>
-                  <button
-                    type="button"
-                    className="micro-btn"
-                    onClick={() => stepActiveBar(1)}
-                    title="Next bar in cycle"
-                    aria-label="Next bar"
-                  >
-                    <ChevronRight size={13} />
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  className={`studio-btn ${isPlaying ? 'is-active' : 'is-primary'}`}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    togglePlay();
-                  }}
-                  title="Play or stop tab loop (Space)"
-                >
-                  {isPlaying ? <Square size={12} /> : <Play size={12} />}
-                  <span>{isPlaying ? 'Stop' : 'Play'}</span>
-                </button>
-              </div>
-            </header>
-
-            <section className="tab-panel tab-transport-bar" aria-label="Playback transport">
-              <div className="tab-transport-group">
-                <span className="tab-transport-label">Speed</span>
-                <div className="tab-speed-presets" role="group" aria-label="Speed presets">
-                  {SPEED_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      className={`micro-btn ${Math.abs(speed - preset) < 0.01 ? 'is-active' : ''}`}
-                      onClick={() => setSpeed(preset)}
-                    >
-                      {Math.round(preset * 100)}%
-                    </button>
-                  ))}
-                </div>
-                <input
-                  type="range"
-                  min={40}
-                  max={100}
-                  step={5}
-                  value={Math.round(speed * 100)}
-                  onChange={(e) => setSpeed(Number(e.target.value) / 100)}
-                  className="tab-slider"
-                  aria-label="Playback speed"
-                />
-                <span className="tab-slider-val mono-num">
-                  {Math.round(speed * 100)}%
-                </span>
-              </div>
-
-              <div className="tab-transport-group">
-                <button
-                  type="button"
-                  className="micro-btn"
-                  onClick={() =>
-                    updateMixer({
-                      tone: mixer.tone === 'crunch' ? 'clean' : 'crunch',
-                    })
+            <TabTransportBar
+              title={`${normalizedProject.artist} - ${normalizedProject.title}`}
+              trackName={normalizedProject.track.name}
+              tempo={activeBar.tempo}
+              timeSignature={activeBar.timeSignature}
+              tuningSummary={normalizedProject.tuning.join(' ')}
+              barCount={normalizedProject.bars.length}
+              capo={normalizedProject.capo}
+              isPlaying={isPlaying}
+              isRenderingTrack={isRenderingTrack}
+              speed={speed}
+              tone={mixer.tone}
+              hasTrack={Boolean(audioSource)}
+              studioMode={studioMode}
+              leftOpen={showLeftDrawer}
+              rightOpen={rightOpen}
+              onToggleLeft={() => setLeftOpen((prev) => !prev)}
+              onToggleRight={() => setRightOpen((prev) => !prev)}
+              onTogglePlay={togglePlay}
+              onSpeedChange={setSpeed}
+              onToneChange={updateMixer}
+              onModeChange={setStudioMode}
+              mixerSlot={
+                <MixerPopover
+                  mixer={mixer}
+                  hasTrack={Boolean(audioSource)}
+                  shapeEntries={shapeEntries}
+                  shapeAlternatives={studioState?.shapeAlternatives}
+                  onMixerChange={updateMixer}
+                  onChangeShapeAlternative={(shapeName, nextAlt) =>
+                    void setShapeAlternative(shapeName, nextAlt)
                   }
-                  title="Switch electric guitar amp tone"
-                >
-                  Tone: {mixer.tone === 'crunch' ? 'Crunch' : 'Clean'}
-                </button>
+                />
+              }
+            />
 
-                <label className="tab-check-label">
-                  <input
-                    type="checkbox"
-                    checked={mixer.backingEnabled}
-                    onChange={(e) =>
-                      updateMixer({ backingEnabled: e.target.checked })
-                    }
-                  />
-                  <span>Synth Bass &amp; Drums</span>
-                </label>
+            {studioMode === 'sync' ? (
+              <AudioOverlayPanel
+                inTauri={inTauri}
+                project={normalizedProject}
+                studioState={studioState}
+                activeBarNumber={activeBar.number}
+                librarySongs={librarySongs}
+                cachedVideoIds={cachedVideoIds}
+                looperCurrentTime={looperCurrentTime}
+                looperYoutubeId={looperYoutubeId}
+                audioSource={audioSource}
+                mixer={mixer}
+                trackStatusText={trackStatusText}
+                trackError={trackError}
+                onMixerChange={updateMixer}
+                onPatchStudioState={patchStudioState}
+                onDonePractice={() => setStudioMode('practice')}
+              />
+            ) : (
+              <>
+                <BarStrip
+                  bars={normalizedProject.bars}
+                  sections={normalizedProject.sections}
+                  selectedBars={selectedBars}
+                  activeBarNumber={activeBar.number}
+                  uncertainItems={normalizedProject.review.uncertain}
+                  onToggleBar={toggleBarSelection}
+                  onSelectBars={(bars, focusBar) =>
+                    setSelectedBars(bars, focusBar, 0)
+                  }
+                  onStepActiveBar={stepActiveBar}
+                />
 
-                <label className="tab-vol-label">
-                  <span>Guitar</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={Math.round(mixer.guitarVolume * 100)}
-                    onChange={(e) =>
-                      updateMixer({ guitarVolume: Number(e.target.value) / 100 })
-                    }
-                    className="tab-slider tab-vol-slider"
-                  />
-                  <span className="tab-slider-val mono-num">
-                    {Math.round(mixer.guitarVolume * 100)}%
+                {(trackStatusText || trackError) && audioSource && (
+                  <div
+                    className={`tab-compact-status ${trackError ? 'is-error' : ''}`}
+                  >
+                    {trackError
+                      ? `Track error: ${trackError}`
+                      : `Track overlay: ${trackStatusText}`}
+                  </div>
+                )}
+
+                <div className="tab-view-bar">
+                  <div
+                    className="tab-view-switch"
+                    role="group"
+                    aria-label="Practice view layout"
+                  >
+                    <button
+                      type="button"
+                      className={`micro-btn ${practiceView === 'cards' ? 'is-active' : ''}`}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setPracticeView('cards');
+                      }}
+                    >
+                      Strings + Cards
+                    </button>
+                    <button
+                      type="button"
+                      className={`micro-btn ${practiceView === 'tab' ? 'is-active' : ''}`}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setPracticeView('tab');
+                      }}
+                    >
+                      Tablature
+                    </button>
+                    <button
+                      type="button"
+                      className={`micro-btn ${practiceView === 'split' ? 'is-active' : ''}`}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setPracticeView('split');
+                      }}
+                    >
+                      Split
+                    </button>
+                  </div>
+
+                  <span className="tab-view-hint mono-num">
+                    {audioSource
+                      ? `Original track linked${mixer.stereoSplit ? ' (Track L / Guitar R)' : ''}`
+                      : 'Synth mode - open Sync Track to overlay original song'}
                   </span>
-                </label>
-              </div>
-            </section>
-
-            <BarStrip
-              bars={normalizedProject.bars}
-              sections={normalizedProject.sections}
-              selectedBars={selectedBars}
-              activeBarNumber={activeBar.number}
-              uncertainItems={normalizedProject.review.uncertain}
-              onToggleBar={toggleBarSelection}
-              onSelectBars={(bars, focusBar) => setSelectedBars(bars, focusBar, 0)}
-            />
-
-            <MiniTab
-              bars={normalizedProject.bars}
-              tuning={normalizedProject.tuning}
-              selectedBars={selectedBars}
-              activeBarNumber={activeBar.number}
-              activeEventIndex={activeEventIndex}
-              onSelectEvent={(barNum, evIdx) => {
-                focusBarAndEvent(barNum, evIdx, false);
-                const targetBar = normalizedProject.bars.find(
-                  (b) => b.number === barNum,
-                );
-                if (targetBar && !isPlaying) {
-                  auditionEvent(targetBar, evIdx);
-                }
-              }}
-            />
-
-            <StringsView
-              bar={activeBar}
-              activeEventIndex={activeEventIndex}
-              playingBeatIndex={isPlaying ? playBeatIndex : null}
-              tuning={normalizedProject.tuning}
-              shapes={normalizedProject.shapes}
-              shapeAlternatives={studioState?.shapeAlternatives}
-            />
-
-            <HitCards
-              bar={activeBar}
-              activeEventIndex={activeEventIndex}
-              onSelectEvent={(evIdx) => {
-                focusBarAndEvent(activeBar.number, evIdx, false);
-                if (!isPlaying) {
-                  auditionEvent(activeBar, evIdx);
-                }
-              }}
-            />
-
-            {activeAnnotations.length > 0 && (
-              <section className="tab-panel tab-annotations-panel" aria-label="Bar practice notes">
-                <div className="tab-annotations-title">
-                  Practice Notes (Bar {activeBar.number})
                 </div>
-                <ul className="tab-annotations-list">
-                  {activeAnnotations.map((ann, idx) => (
-                    <li key={idx}>{ann.text}</li>
-                  ))}
-                </ul>
-              </section>
+
+                {(practiceView === 'cards' || practiceView === 'split') && (
+                  <>
+                    <StringsView
+                      bar={activeBar}
+                      activeEventIndex={activeEventIndex}
+                      playingBeatIndex={isPlaying ? playBeatIndex : null}
+                      tuning={normalizedProject.tuning}
+                      shapes={normalizedProject.shapes}
+                      shapeAlternatives={studioState?.shapeAlternatives}
+                    />
+
+                    <HitCards
+                      bar={activeBar}
+                      activeEventIndex={activeEventIndex}
+                      onSelectEvent={(evIdx) => {
+                        focusBarAndEvent(activeBar.number, evIdx, false);
+                        if (!isPlaying) {
+                          auditionEvent(activeBar, evIdx);
+                        }
+                      }}
+                    />
+                  </>
+                )}
+
+                {(practiceView === 'tab' || practiceView === 'split') && (
+                  <MiniTab
+                    bars={normalizedProject.bars}
+                    tuning={normalizedProject.tuning}
+                    selectedBars={selectedBars}
+                    activeBarNumber={activeBar.number}
+                    activeEventIndex={activeEventIndex}
+                    onSelectEvent={(barNum, evIdx) => {
+                      focusBarAndEvent(barNum, evIdx, false);
+                      const targetBar = normalizedProject.bars.find(
+                        (b) => b.number === barNum,
+                      );
+                      if (targetBar && !isPlaying) {
+                        auditionEvent(targetBar, evIdx);
+                      }
+                    }}
+                  />
+                )}
+              </>
             )}
           </div>
         )}
       </main>
 
-      <aside className="loops-pane tab-studio-right-pane">
-        <PracticeGroupsPanel
-          availableBars={availableBars}
-          selectedBars={selectedBars}
-          suggestedGroups={normalizedProject?.suggestedGroups ?? []}
-          customGroups={studioState?.customGroups ?? []}
-          onApplyGroup={(bars) => setSelectedBars(bars, bars[0], 0)}
-          onSaveCustomGroup={saveCustomGroup}
-          onDeleteCustomGroup={deleteCustomGroup}
-        />
+      {rightOpen && (
+        <aside className="loops-pane tab-studio-right-pane">
+          <div className="tab-right-tabs" role="tablist" aria-label="Right panel tabs">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'groups'}
+              className={`micro-btn tab-right-tab-btn ${rightTab === 'groups' ? 'is-active' : ''}`}
+              onClick={() => setRightTab('groups')}
+            >
+              Groups
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'review'}
+              className={`micro-btn tab-right-tab-btn ${rightTab === 'review' ? 'is-active' : ''}`}
+              onClick={() => setRightTab('review')}
+            >
+              Notes &amp; Review ({uncertainCount + activeAnnotations.length})
+            </button>
+          </div>
 
-        <ReviewPanel
-          uncertain={normalizedProject?.review.uncertain ?? []}
-          activeBarNumber={activeBarNumber}
-          activeEventIndex={activeEventIndex}
-          onJumpToItem={(barNum, evIdx) => focusBarAndEvent(barNum, evIdx, true)}
-        />
-      </aside>
+          {rightTab === 'groups' ? (
+            <PracticeGroupsPanel
+              availableBars={availableBars}
+              selectedBars={selectedBars}
+              suggestedGroups={normalizedProject?.suggestedGroups ?? []}
+              customGroups={studioState?.customGroups ?? []}
+              onApplyGroup={(bars) => setSelectedBars(bars, bars[0], 0)}
+              onSaveCustomGroup={saveCustomGroup}
+              onDeleteCustomGroup={deleteCustomGroup}
+            />
+          ) : (
+            <div className="tab-review-stack">
+              {activeAnnotations.length > 0 && activeBar && (
+                <section
+                  className="tab-panel tab-annotations-panel"
+                  aria-label="Bar practice notes"
+                >
+                  <div className="tab-annotations-title">
+                    Practice Notes (Bar {activeBar.number})
+                  </div>
+                  <ul className="tab-annotations-list">
+                    {activeAnnotations.map((ann, idx) => (
+                      <li key={idx}>{ann.text}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              <ReviewPanel
+                uncertain={normalizedProject?.review.uncertain ?? []}
+                activeBarNumber={activeBarNumber}
+                activeEventIndex={activeEventIndex}
+                onJumpToItem={(barNum, evIdx) => {
+                  focusBarAndEvent(barNum, evIdx, true);
+                  setStudioMode('practice');
+                }}
+              />
+            </div>
+          )}
+        </aside>
+      )}
     </div>
   );
 }

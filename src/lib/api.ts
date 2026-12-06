@@ -17,6 +17,8 @@ import type {
   WaveformData,
 } from '../types';
 import type {
+  AudioSourceKind,
+  RenderPracticeAudioResult,
   StudioState,
   TabProjectFileResponse,
   TabProjectListResponse,
@@ -156,6 +158,38 @@ export async function pickTabsFolder(): Promise<string | null> {
     title: 'Select Tab Studio Folder',
     directory: true,
     multiple: false,
+  });
+  if (Array.isArray(selected)) {
+    return selected[0] ?? null;
+  }
+  return selected ?? null;
+}
+
+export async function renderPracticeAudio(
+  source: AudioSourceKind,
+  startSec: number,
+  endSec: number,
+  speed: number,
+): Promise<RenderPracticeAudioResult> {
+  return invoke<RenderPracticeAudioResult>('render_practice_audio', {
+    source,
+    startSec,
+    endSec,
+    speed,
+  });
+}
+
+export async function pickLocalAudioFile(): Promise<string | null> {
+  const selected = await open({
+    title: 'Select Original Song Audio',
+    directory: false,
+    multiple: false,
+    filters: [
+      {
+        name: 'Audio / Video',
+        extensions: ['mp3', 'wav', 'flac', 'm4a', 'ogg', 'aac', 'mp4', 'webm'],
+      },
+    ],
   });
   if (Array.isArray(selected)) {
     return selected[0] ?? null;

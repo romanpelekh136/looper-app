@@ -77,6 +77,13 @@ pub fn is_valid_media_filename(name: &str) -> bool {
         return false;
     }
 
+    if let Some(stem) = name.strip_prefix("render_").and_then(|s| s.strip_suffix(".flac")) {
+        return (16..=64).contains(&stem.len())
+            && stem
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    }
+
     let id_part = if let Some(stem) = name.strip_suffix("_480p.mp4") {
         stem
     } else if let Some(stem) = name.strip_suffix("_720p.mp4") {
@@ -91,6 +98,14 @@ pub fn is_valid_media_filename(name: &str) -> bool {
         && id_part
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub fn content_type_for_filename(name: &str) -> &'static str {
+    if name.ends_with(".flac") {
+        "audio/flac"
+    } else {
+        "video/mp4"
+    }
 }
 
 pub fn parse_byte_range(range_header: &str, total_len: u64) -> ByteRangeResult {
@@ -280,9 +295,10 @@ async fn handle_connection(
         }
     };
 
+    let content_type = content_type_for_filename(filename);
     let headers = format!(
         "HTTP/1.1 {status_line}\r\n\
-         Content-Type: video/mp4\r\n\
+         Content-Type: {content_type}\r\n\
          Accept-Ranges: bytes\r\n\
          {content_range_header}\
          Content-Length: {chunk_len}\r\n\
@@ -334,6 +350,16 @@ mod tests {
         assert!(!is_valid_media_filename("dQw4w9WgXcQ_360p.mp4"));
         assert!(!is_valid_media_filename("short_720p.mp4"));
         assert!(!is_valid_media_filename("dQw4w9WgXcQ_720p.mkv"));
+
+        assert!(is_valid_media_filename("render_0123456789abcdef0123456789abcdef.flac"));
+        assert_eq!(
+            content_type_for_filename("render_0123456789abcdef0123456789abcdef.flac"),
+            "audio/flac"
+        );
+        assert_eq!(content_type_for_filename("dQw4w9WgXcQ_720p.mp4"), "video/mp4");
+        assert!(!is_valid_media_filename("render_short.flac"));
+        assert!(!is_valid_media_filename("render_GGGGGGGGGGGGGGGG.flac"));
+        assert!(!is_valid_media_filename("../render_0123456789abcdef.flac"));
     }
 
     #[test]

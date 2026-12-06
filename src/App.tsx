@@ -863,6 +863,10 @@ export function App() {
         active={activeTab === 'tabStudio'}
         modalOpen={settingsOpen || deleteTarget !== null}
         tabsFolder={settings.tabsFolder}
+        librarySongs={library.songs}
+        cachedVideoIds={cachedVideoIdSet}
+        looperCurrentTime={currentTime}
+        looperYoutubeId={metadata?.youtubeId ?? null}
         onOpenSettings={() => openSettings(null)}
         onStatusChange={setTabStatus}
       />

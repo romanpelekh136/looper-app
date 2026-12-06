@@ -66,6 +66,7 @@ export class GuitarAmpChain {
   private readonly postAmpGain: GainNode;
   private readonly crunchCurve: Float32Array<ArrayBuffer>;
   private readonly cleanCurve: Float32Array<ArrayBuffer>;
+  private readonly distortionCurve: Float32Array<ArrayBuffer>;
   private readonly noiseBuffer: AudioBuffer;
   private readonly fallbackWave: PeriodicWave;
   private readonly chorusLfo: OscillatorNode;
@@ -74,6 +75,7 @@ export class GuitarAmpChain {
     this.ctx = ctx;
     this.crunchCurve = makeDriveCurve(4.2);
     this.cleanCurve = makeDriveCurve(1.3);
+    this.distortionCurve = makeDriveCurve(7.8);
     this.noiseBuffer = createNoiseBuffer(ctx);
     this.fallbackWave = createGuitarWave(ctx);
 
@@ -170,10 +172,19 @@ export class GuitarAmpChain {
 
   setTone(tone: GuitarTone): void {
     const now = this.ctx.currentTime;
-    const isCrunch = tone === 'crunch';
-    this.preDriveGain.gain.setTargetAtTime(isCrunch ? 2.1 : 1.1, now, 0.015);
-    this.driveShaper.curve = isCrunch ? this.crunchCurve : this.cleanCurve;
-    this.postAmpGain.gain.setTargetAtTime(isCrunch ? 0.55 : 0.85, now, 0.015);
+    if (tone === 'distortion') {
+      this.preDriveGain.gain.setTargetAtTime(3.1, now, 0.015);
+      this.driveShaper.curve = this.distortionCurve;
+      this.postAmpGain.gain.setTargetAtTime(0.45, now, 0.015);
+    } else if (tone === 'crunch') {
+      this.preDriveGain.gain.setTargetAtTime(2.1, now, 0.015);
+      this.driveShaper.curve = this.crunchCurve;
+      this.postAmpGain.gain.setTargetAtTime(0.55, now, 0.015);
+    } else {
+      this.preDriveGain.gain.setTargetAtTime(1.1, now, 0.015);
+      this.driveShaper.curve = this.cleanCurve;
+      this.postAmpGain.gain.setTargetAtTime(0.85, now, 0.015);
+    }
   }
 
   setMixer(mixer: StudioMixerState, hasTrack: boolean): void {

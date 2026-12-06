@@ -380,4 +380,12 @@ describe('validateTabProject', () => {
       ]),
     );
   });
+
+  it('accepts distortion as a valid track.tone', () => {
+    const project = makeValidProject();
+    project.track.tone = 'distortion';
+    const res = validateTabProject(project);
+    expect(res.valid).toBe(true);
+    expect(res.errors).toEqual([]);
+  });
 });
