@@ -16,6 +16,11 @@ import type {
   VideoQuality,
   WaveformData,
 } from '../types';
+import type {
+  StudioState,
+  TabProjectFileResponse,
+  TabProjectListResponse,
+} from '../types/tab';
 
 export function isTauriRuntime(): boolean {
   return isTauri() || (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window);
@@ -125,4 +130,35 @@ export async function onDownloadProgress(
   return listen<DownloadProgress>('download-progress', (event) => {
     handler(event.payload);
   });
+}
+
+export async function listTabProjects(): Promise<TabProjectListResponse> {
+  return invoke<TabProjectListResponse>('list_tab_projects');
+}
+
+export async function readTabProject(fileName: string): Promise<TabProjectFileResponse> {
+  return invoke<TabProjectFileResponse>('read_tab_project', { fileName });
+}
+
+export async function readStudioState(tabId: string): Promise<StudioState | null> {
+  return invoke<StudioState | null>('read_studio_state', { tabId });
+}
+
+export async function writeStudioState(
+  tabId: string,
+  studioState: StudioState,
+): Promise<void> {
+  return invoke<void>('write_studio_state', { tabId, studioState });
+}
+
+export async function pickTabsFolder(): Promise<string | null> {
+  const selected = await open({
+    title: 'Select Tab Studio Folder',
+    directory: true,
+    multiple: false,
+  });
+  if (Array.isArray(selected)) {
+    return selected[0] ?? null;
+  }
+  return selected ?? null;
 }

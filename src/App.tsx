@@ -6,6 +6,10 @@ import { LoopsPanel } from './components/LoopsPanel';
 import { MetronomeControls } from './components/MetronomeControls';
 import { SettingsModal } from './components/SettingsModal';
 import { VideoPlayer } from './components/VideoPlayer';
+import {
+  TabStudio,
+  type TabStudioStatusSummary,
+} from './features/tabStudio/TabStudio';
 import { useAbLoop, type VideoSlot } from './hooks/useAbLoop';
 import { useLibrary } from './hooks/useLibrary';
 import { useMetronome } from './hooks/useMetronome';
@@ -72,6 +76,13 @@ export function App() {
   const settingsLoadedRef = useRef(false);
 
   const [inTauri] = useState(() => isTauriRuntime());
+  const [activeTab, setActiveTab] = useState<'looper' | 'tabStudio'>('looper');
+  const [tabStatus, setTabStatus] = useState<TabStudioStatusSummary>({
+    title: 'No tab loaded',
+    cycleSummary: 'Ready',
+    currentBar: null,
+    tempo: null,
+  });
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
@@ -214,6 +225,7 @@ export function App() {
   // Local window playback hotkeys: Space (Play/Pause) and ArrowLeft/ArrowRight (Seek)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (activeTab !== 'looper') return;
       if (settingsOpen || deleteTarget !== null) return;
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
         return;
@@ -232,7 +244,7 @@ export function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleTogglePlay, seekBy, settingsOpen, deleteTarget]);
+  }, [activeTab, handleTogglePlay, seekBy, settingsOpen, deleteTarget]);
 
   // Close delete modal on Escape
   useEffect(() => {
@@ -544,6 +556,26 @@ export function App() {
     }
   };
 
+  const handleTabsFolderChange = (folder: string | undefined) => {
+    const trimmed = folder?.trim();
+    const next: AppSettings = {
+      ...settings,
+      tabsFolder: trimmed ? trimmed : undefined,
+    };
+    setSettings(next);
+    if (inTauri) {
+      void saveSettings(next).catch(() => {});
+    }
+  };
+
+  const handleSwitchTab = (nextTab: 'looper' | 'tabStudio') => {
+    if (nextTab === activeTab) return;
+    if (nextTab === 'tabStudio') {
+      pauseAll();
+    }
+    setActiveTab(nextTab);
+  };
+
   const handleClearCache = async (mode: CacheClearMode) => {
     const stats = await runClearCache(mode);
     if (stats && metadata && !stats.cachedVideoIds.includes(metadata.youtubeId)) {
@@ -633,24 +665,49 @@ export function App() {
           {appInfo && <span className="version-tag mono-num">v{appInfo.version}</span>}
         </div>
 
-        <form className="top-url-form" onSubmit={handleLoadUrl}>
-          <Youtube size={15} className="url-yt-icon" />
-          <input
-            type="text"
-            className="top-url-input"
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="YouTube URL (watch?v=... or youtu.be/...)"
-            aria-label="YouTube URL"
-          />
+        <div className="top-tab-switcher" role="tablist" aria-label="Workspace mode">
           <button
-            type="submit"
-            className="studio-btn is-primary top-open-btn"
-            disabled={isLoading}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'looper'}
+            className={`studio-btn ${activeTab === 'looper' ? 'is-primary' : ''}`}
+            onClick={() => handleSwitchTab('looper')}
           >
-            {isLoading ? 'Loading…' : 'Open'}
+            Looper
           </button>
-        </form>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'tabStudio'}
+            className={`studio-btn ${activeTab === 'tabStudio' ? 'is-primary' : ''}`}
+            onClick={() => handleSwitchTab('tabStudio')}
+          >
+            Tab Studio
+          </button>
+        </div>
+
+        {activeTab === 'looper' ? (
+          <form className="top-url-form" onSubmit={handleLoadUrl}>
+            <Youtube size={15} className="url-yt-icon" />
+            <input
+              type="text"
+              className="top-url-input"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="YouTube URL (watch?v=... or youtu.be/...)"
+              aria-label="YouTube URL"
+            />
+            <button
+              type="submit"
+              className="studio-btn is-primary top-open-btn"
+              disabled={isLoading}
+            >
+              {isLoading ? 'Loading…' : 'Open'}
+            </button>
+          </form>
+        ) : (
+          <div className="top-bar-spacer" />
+        )}
 
         <div className="top-bar-actions">
           <MetronomeControls
@@ -712,7 +769,7 @@ export function App() {
         </div>
       )}
 
-      <div className="studio-body">
+      <div className={`studio-body ${activeTab !== 'looper' ? 'is-tab-hidden' : ''}`}>
         <LibrarySidebar
           songs={library.songs}
           activeYoutubeId={metadata?.youtubeId ?? null}
@@ -801,23 +858,48 @@ export function App() {
         />
       </div>
 
+      <TabStudio
+        inTauri={inTauri}
+        active={activeTab === 'tabStudio'}
+        tabsFolder={settings.tabsFolder}
+        onOpenSettings={() => openSettings(null)}
+        onStatusChange={setTabStatus}
+      />
+
       <footer className="win2k-statusbar mono-num">
-        <div className="status-cell status-cell-grow">
-          Space: Play/Pause | &larr;/&rarr;: Seek &plusmn;1s (Shift: &plusmn;5s, Ctrl: &plusmn;0.1s)
-        </div>
-        <div className="status-cell status-cell-loop">
-          {activeLoopId && activeSong
-            ? `Loop: ${activeSong.loops.find((l) => l.id === activeLoopId)?.name ?? 'Custom A-B'}`
-            : streamUrl
-              ? 'Loop: Custom A-B'
-              : 'Ready'}
-        </div>
-        <div className="status-cell status-cell-fixed">
-          {loopEnabled ? 'A-B: ON' : 'A-B: OFF'}
-        </div>
-        <div className="status-cell status-cell-fixed">
-          {playbackRate.toFixed(2)}x
-        </div>
+        {activeTab === 'looper' ? (
+          <>
+            <div className="status-cell status-cell-grow">
+              Space: Play/Pause | &larr;/&rarr;: Seek &plusmn;1s (Shift: &plusmn;5s, Ctrl: &plusmn;0.1s)
+            </div>
+            <div className="status-cell status-cell-loop">
+              {activeLoopId && activeSong
+                ? `Loop: ${activeSong.loops.find((l) => l.id === activeLoopId)?.name ?? 'Custom A-B'}`
+                : streamUrl
+                  ? 'Loop: Custom A-B'
+                  : 'Ready'}
+            </div>
+            <div className="status-cell status-cell-fixed">
+              {loopEnabled ? 'A-B: ON' : 'A-B: OFF'}
+            </div>
+            <div className="status-cell status-cell-fixed">
+              {playbackRate.toFixed(2)}x
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="status-cell status-cell-grow">{tabStatus.title}</div>
+            <div className="status-cell status-cell-loop">
+              Cycle: {tabStatus.cycleSummary}
+            </div>
+            <div className="status-cell status-cell-fixed">
+              {tabStatus.currentBar !== null ? `Bar ${tabStatus.currentBar}` : 'No bar'}
+            </div>
+            <div className="status-cell status-cell-fixed">
+              {tabStatus.tempo !== null ? `${tabStatus.tempo} BPM` : '-'}
+            </div>
+          </>
+        )}
       </footer>
 
       <SettingsModal
@@ -830,6 +912,7 @@ export function App() {
         focusSection={settingsFocusSection}
         onClose={() => setSettingsOpen(false)}
         onQualityChange={handleQualityChange}
+        onTabsFolderChange={handleTabsFolderChange}
         onClearCache={handleClearCache}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}

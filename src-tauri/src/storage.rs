@@ -147,6 +147,8 @@ pub struct AppSettings {
     pub local_hotkeys: BTreeMap<HotkeyAction, String>,
     pub global_hotkeys: BTreeMap<HotkeyAction, String>,
     pub volume: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs_folder: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -186,6 +188,7 @@ impl Default for AppSettings {
             local_hotkeys,
             global_hotkeys,
             volume: 1.0,
+            tabs_folder: None,
         }
     }
 }
@@ -246,6 +249,17 @@ pub fn normalize_settings(mut settings: AppSettings) -> AppSettings {
     for (action, key) in defaults.global_hotkeys {
         settings.global_hotkeys.entry(action).or_insert(key);
     }
+
+    settings.tabs_folder = settings
+        .tabs_folder
+        .and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
 
     settings
 }
@@ -634,5 +648,32 @@ mod tests {
         assert_eq!(replace_res.imported_song_count, 1);
         assert_eq!(replace_res.total_song_count, 1);
         assert_eq!(replace_res.library.songs[0].youtube_id, "vidZ1234567");
+    }
+
+    #[test]
+    fn load_settings_preserves_legacy_and_normalizes_tabs_folder() {
+        let dir = tempdir().unwrap();
+        let legacy = serde_json::json!({
+            "schemaVersion": 1,
+            "videoQuality": "720p",
+            "globalHotkeysEnabled": false,
+            "localHotkeys": {},
+            "globalHotkeys": {},
+            "volume": 0.8
+        });
+        atomic_write_json(&settings_path(dir.path()), &legacy).unwrap();
+        let loaded = load_settings(dir.path()).unwrap();
+        assert_eq!(loaded.tabs_folder, None);
+
+        let mut custom = loaded;
+        custom.tabs_folder = Some("  C:\\GuitarTabs  ".to_string());
+        save_settings(dir.path(), &custom).unwrap();
+        let reloaded = load_settings(dir.path()).unwrap();
+        assert_eq!(reloaded.tabs_folder.as_deref(), Some("C:\\GuitarTabs"));
+
+        custom.tabs_folder = Some("   ".to_string());
+        save_settings(dir.path(), &custom).unwrap();
+        let cleared = load_settings(dir.path()).unwrap();
+        assert_eq!(cleared.tabs_folder, None);
     }
 }

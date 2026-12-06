@@ -126,6 +126,21 @@ body,
   gap: 5px;
 }
 
+.top-tab-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.top-bar-spacer {
+  flex: 1;
+}
+
+.is-tab-hidden {
+  display: none !important;
+}
+
 /* Authentic Win2K 3D Beveled Buttons (Zero Layout Shift on Active/Toggle!) */
 .studio-btn,
 .toolbar-btn,

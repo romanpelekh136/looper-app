@@ -260,3 +260,29 @@ export interface ValidationResult {
   errors: ValidationIssue[];
   warnings: ValidationIssue[];
 }
+
+export interface TabFileSummary {
+  id: string;
+  fileName: string;
+  filePath: string;
+  title?: string | null;
+  artist?: string | null;
+  trackName?: string | null;
+  barCount?: number | null;
+  tempo?: number | null;
+  parseError?: string | null;
+  hasStudioState: boolean;
+  modifiedMs: number;
+}
+
+export interface TabProjectListResponse {
+  tabsDir: string;
+  items: TabFileSummary[];
+}
+
+export interface TabProjectFileResponse {
+  id: string;
+  fileName: string;
+  filePath: string;
+  rawJson: string;
+}

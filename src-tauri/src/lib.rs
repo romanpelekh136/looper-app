@@ -1,5 +1,6 @@
 pub mod media_server;
 pub mod storage;
+pub mod tabs;
 pub mod waveform;
 pub mod ytdlp;
 
@@ -176,6 +177,58 @@ async fn get_video_waveform(
         .map_err(|e| e.to_string())
 }
 
+fn resolve_current_tabs_dir(data_dir: &Path) -> Result<PathBuf, String> {
+    let settings = storage::load_settings(data_dir).map_err(|e| e.to_string())?;
+    Ok(tabs::resolve_tabs_dir(
+        data_dir,
+        settings.tabs_folder.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn list_tab_projects(
+    state: State<'_, AppState>,
+) -> Result<tabs::TabProjectListResponse, String> {
+    let _guard = state.storage_lock.lock().await;
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let tabs_dir = resolve_current_tabs_dir(&data_dir)?;
+    tabs::list_tab_projects_in_dir(&tabs_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn read_tab_project(
+    state: State<'_, AppState>,
+    file_name: String,
+) -> Result<tabs::TabProjectFileResponse, String> {
+    let _guard = state.storage_lock.lock().await;
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let tabs_dir = resolve_current_tabs_dir(&data_dir)?;
+    tabs::read_tab_project_in_dir(&tabs_dir, &file_name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn read_studio_state(
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<Option<serde_json::Value>, String> {
+    let _guard = state.storage_lock.lock().await;
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let tabs_dir = resolve_current_tabs_dir(&data_dir)?;
+    tabs::read_studio_state_in_dir(&tabs_dir, &tab_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn write_studio_state(
+    state: State<'_, AppState>,
+    tab_id: String,
+    studio_state: serde_json::Value,
+) -> Result<(), String> {
+    let _guard = state.storage_lock.lock().await;
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let tabs_dir = resolve_current_tabs_dir(&data_dir)?;
+    tabs::write_studio_state_in_dir(&tabs_dir, &tab_id, &studio_state).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
@@ -211,7 +264,11 @@ pub fn run() {
             get_cache_stats,
             clear_cache,
             delete_cached_video,
-            get_video_waveform
+            get_video_waveform,
+            list_tab_projects,
+            read_tab_project,
+            read_studio_state,
+            write_studio_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

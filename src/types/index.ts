@@ -58,6 +58,7 @@ export interface AppSettings {
   localHotkeys: Record<HotkeyAction, string>;
   globalHotkeys: Record<HotkeyAction, string>;
   volume: number;
+  tabsFolder?: string;
 }
 
 export interface LibraryData {

@@ -8,7 +8,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { checkBinaries, updateYtdlp } from '../lib/api';
+import { checkBinaries, pickTabsFolder, updateYtdlp } from '../lib/api';
 import { formatBytes } from '../lib/library';
 import type {
   AppSettings,
@@ -29,6 +29,7 @@ export interface SettingsModalProps {
   focusSection?: 'backup' | null;
   onClose: () => void;
   onQualityChange: (quality: VideoQuality) => void;
+  onTabsFolderChange?: (folder: string | undefined) => void;
   onClearCache: (mode: CacheClearMode) => Promise<void>;
   onExportBackup: () => Promise<void>;
   onImportBackup: (mode: ImportMode) => Promise<void>;
@@ -47,6 +48,7 @@ export function SettingsModal({
   focusSection,
   onClose,
   onQualityChange,
+  onTabsFolderChange,
   onClearCache,
   onExportBackup,
   onImportBackup,
@@ -353,6 +355,12 @@ export function SettingsModal({
                   <span className="tools-val mono-num">{dataDir}</span>
                 </div>
               )}
+              <div className="tools-status-row">
+                <span className="tools-key">Tab Studio folder</span>
+                <span className="tools-val mono-num">
+                  {settings.tabsFolder ?? 'Auto (project tabs/ or AppData)'}
+                </span>
+              </div>
             </div>
 
             <div className="settings-btn-row">
@@ -365,6 +373,32 @@ export function SettingsModal({
                 <RefreshCw size={13} className={isUpdatingYtdlp ? 'spin-icon' : ''} />
                 <span>{isUpdatingYtdlp ? 'Updating yt-dlp…' : 'Update yt-dlp'}</span>
               </button>
+              {onTabsFolderChange && (
+                <>
+                  <button
+                    type="button"
+                    className="studio-btn"
+                    disabled={!inTauri}
+                    onClick={() => {
+                      void pickTabsFolder().then((chosen) => {
+                        if (chosen) onTabsFolderChange(chosen);
+                      });
+                    }}
+                  >
+                    <FolderOpen size={13} />
+                    <span>Choose Tabs Folder…</span>
+                  </button>
+                  {settings.tabsFolder && (
+                    <button
+                      type="button"
+                      className="studio-btn"
+                      onClick={() => onTabsFolderChange(undefined)}
+                    >
+                      <span>Reset Tabs Folder</span>
+                    </button>
+                  )}
+                </>
+              )}
             </div>
 
             {toolsNotice && (
