@@ -1,14 +1,31 @@
 /* Tab Studio Layout & Classic Win2K Controls */
 
-.tab-studio-body {
+.studio-body.tab-studio-body {
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+  padding: 6px;
+  flex: 1;
   min-height: 0;
 }
 
-.tab-studio-workspace {
+.tab-studio-body > .library-pane {
+  width: 220px;
+  flex: 0 0 220px;
+}
+
+.tab-studio-body > .tab-studio-workspace {
+  flex: 1 1 0;
+  min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px;
   gap: 6px;
+}
+
+.tab-studio-body > .tab-studio-right-pane {
+  width: 276px;
+  flex: 0 0 276px;
 }
 
 .tab-workspace-stack {
@@ -270,7 +287,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 240px;
+  max-width: 200px;
 }
 
 .tab-track-pill {
@@ -281,6 +298,9 @@
   color: #0a246a;
   border: 1px solid #808080;
   white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tab-compact-specs {
@@ -1411,6 +1431,12 @@
   flex-direction: column;
 }
 
+.group-sublist {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
 .group-sublist-title {
   padding: 3px 6px;
   font-size: 10px;
@@ -1458,6 +1484,7 @@
 }
 
 .practice-group-card {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 2px;
