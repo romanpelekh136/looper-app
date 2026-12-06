@@ -64,6 +64,8 @@ function makeSampleProject(): TabProject {
             shape: 'Em',
             vibrato: true,
             bend: { semitones: 0.5 },
+            accent: true,
+            slide: 'out-down',
             stroke: 'down',
           },
           { dur: 4, rest: true },
@@ -120,6 +122,8 @@ describe('normalizeTabProject', () => {
     expect(bar55.tempo).toBe(92);
     expect(bar55.durationTicks).toBe(2880);
     expect(bar55.events[0].notes.every((n) => n.vibrato === true)).toBe(true);
+    expect(bar55.events[0].notes.every((n) => n.accent === true)).toBe(true);
+    expect(bar55.events[0].notes.every((n) => n.slide === 'out-down')).toBe(true);
     expect(bar55.events[0].notes[0].bend).toEqual({ semitones: 0.5 });
     expect(bar55.events[1].isRest).toBe(true);
   });

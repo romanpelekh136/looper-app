@@ -324,4 +324,60 @@ describe('validateTabProject', () => {
     expect(res.valid).toBe(false);
     expect(res.errors.length).toBeGreaterThanOrEqual(4);
   });
+
+  it('validates note harmonic flag and event-level accent and slide shorthands', () => {
+    const project = makeValidProject();
+    project.bars = [
+      {
+        number: 1,
+        events: [
+          {
+            dur: 2,
+            notes: [{ s: 4, f: 7, harmonic: true }],
+            accent: true,
+            slide: 'out-down',
+            stroke: 'down',
+          },
+          { dur: 2, rest: true },
+        ],
+      },
+    ];
+    project.sections = undefined;
+    project.suggestedGroups = undefined;
+    project.annotations = undefined;
+    project.review = undefined;
+
+    const ok = validateTabProject(project);
+    expect(ok.errors).toEqual([]);
+    expect(ok.valid).toBe(true);
+
+    const bad = makeValidProject();
+    bad.bars = [
+      {
+        number: 1,
+        events: [
+          {
+            dur: 1,
+            notes: [{ s: 4, f: 7, harmonic: 'yes' as unknown as boolean }],
+            accent: 'yes' as unknown as boolean,
+            slide: 'sideways' as unknown as 'up',
+          },
+        ],
+      },
+    ];
+    bad.sections = undefined;
+    bad.suggestedGroups = undefined;
+    bad.annotations = undefined;
+    bad.review = undefined;
+
+    const badRes = validateTabProject(bad);
+    expect(badRes.valid).toBe(false);
+    expect(badRes.errors.map((e) => e.path)).toEqual(
+      expect.arrayContaining([
+        'bars[0].events[0].accent',
+        'bars[0].events[0].slide',
+        'bars[0].events[0].notes[0].harmonic',
+      ]),
+    );
+  });
 });

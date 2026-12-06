@@ -72,9 +72,9 @@ Each bar has a unique, strictly increasing `number` (`>= 1`), optional `chord`, 
 - `rest`: `true` for rests (cannot specify `notes`, `shape`, or `strings`)
 - `stroke`: `"down" | "up"`
 - `notes` OR `shape` (+ optional `strings` subset):
-  - `notes`: `[{ "s": 1..6, "f": 0..24, "tie"?: true, "bend"?: { "semitones": 1, "release"?: false }, "slide"?: "up"|"down"|"into-up"|"into-down"|"out-up"|"out-down", "hammer"?: true, "pull"?: true, "vibrato"?: true, "palmMute"?: true, "ghost"?: true, "dead"?: true, "letRing"?: true, "accent"?: true }]`
+  - `notes`: `[{ "s": 1..6, "f": 0..24, "tie"?: true, "bend"?: { "semitones": 1, "release"?: false }, "slide"?: "up"|"down"|"into-up"|"into-down"|"out-up"|"out-down", "hammer"?: true, "pull"?: true, "vibrato"?: true, "palmMute"?: true, "ghost"?: true, "dead"?: true, "letRing"?: true, "accent"?: true, "harmonic"?: true }]` (`"harmonic": true` represents natural harmonics such as `◇7` / `◇5`).
   - `shape`: key from `shapes`, optionally filtered by `strings` (e.g. `"shape": "F", "strings": [1, 2]`).
-- Event-level shorthands (`tie`, `vibrato`, `bend`, `palmMute`, `letRing`) propagate to all notes in that event unless overridden on an individual note.
+- Event-level shorthands (`tie`, `vibrato`, `bend`, `palmMute`, `letRing`, `accent`, `slide`) propagate to all notes in that event unless overridden on an individual note.
 
 ### Ties and Irregular Holds
 When a note holds across a rhythmic boundary (including across contiguous bars `N -> N + 1`), split it into standard rhythmic values and set `"tie": true` on the continuation event (or on the tied note inside `notes[]`):

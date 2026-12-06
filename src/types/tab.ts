@@ -37,6 +37,7 @@ export interface TabNote {
   dead?: boolean;
   letRing?: boolean;
   accent?: boolean;
+  harmonic?: boolean;
 }
 
 export interface ChordShapeNote {
@@ -61,6 +62,8 @@ export interface TabEvent {
   bend?: NoteBend;
   palmMute?: boolean;
   letRing?: boolean;
+  accent?: boolean;
+  slide?: NoteSlide;
   notes?: TabNote[];
   shape?: string;
   strings?: number[];

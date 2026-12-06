@@ -82,6 +82,12 @@ function resolveEventNotes(
     if (merged.letRing === undefined && ev.letRing !== undefined) {
       merged.letRing = ev.letRing;
     }
+    if (merged.accent === undefined && ev.accent !== undefined) {
+      merged.accent = ev.accent;
+    }
+    if (merged.slide === undefined && ev.slide !== undefined) {
+      merged.slide = ev.slide;
+    }
     return merged;
   });
 }

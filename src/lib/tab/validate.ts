@@ -166,6 +166,7 @@ const NOTE_BOOL_FIELDS = [
   'dead',
   'letRing',
   'accent',
+  'harmonic',
 ] as const;
 
 function validateEventNoteList(
@@ -625,13 +626,22 @@ export function validateTabProject(
         });
       }
 
-      for (const flag of ['tie', 'vibrato', 'palmMute', 'letRing'] as const) {
+      for (const flag of ['tie', 'vibrato', 'palmMute', 'letRing', 'accent'] as const) {
         if (rawEv[flag] !== undefined && typeof rawEv[flag] !== 'boolean') {
           addError(errors, `${evPath}.${flag}`, `${flag} must be a boolean`, {
             bar: validBarNum,
             event: eIdx,
           });
         }
+      }
+
+      if (rawEv.slide !== undefined && !VALID_SLIDES.includes(rawEv.slide as NoteSlide)) {
+        addError(
+          errors,
+          `${evPath}.slide`,
+          `slide must be one of ${VALID_SLIDES.join(', ')}`,
+          { bar: validBarNum, event: eIdx },
+        );
       }
 
       if (rawEv.bend !== undefined) {
