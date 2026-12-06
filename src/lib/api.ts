@@ -17,11 +17,13 @@ import type {
   WaveformData,
 } from '../types';
 import type {
+  AudioOverviewData,
   AudioSourceKind,
   RenderPracticeAudioResult,
   StudioState,
   TabProjectFileResponse,
   TabProjectListResponse,
+  WaveformWindowData,
 } from '../types/tab';
 
 export function isTauriRuntime(): boolean {
@@ -176,6 +178,26 @@ export async function renderPracticeAudio(
     startSec,
     endSec,
     speed,
+  });
+}
+
+export async function getAudioOverview(
+  source: AudioSourceKind,
+): Promise<AudioOverviewData> {
+  return invoke<AudioOverviewData>('get_audio_overview', { source });
+}
+
+export async function getWaveformWindow(
+  source: AudioSourceKind,
+  startSec: number,
+  endSec: number,
+  bins: number,
+): Promise<WaveformWindowData> {
+  return invoke<WaveformWindowData>('get_waveform_window', {
+    source,
+    startSec,
+    endSec,
+    bins,
   });
 }
 

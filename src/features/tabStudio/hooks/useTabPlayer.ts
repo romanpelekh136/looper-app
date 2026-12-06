@@ -33,6 +33,8 @@ export interface UseTabPlayerOptions {
 
 export interface UseTabPlayerResult {
   isPlaying: boolean;
+  isRawPreviewPlaying: boolean;
+  rawPreviewTimeSec: number | null;
   playBeatIndex: number | null;
   playheadTrackTimeRef: MutableRefObject<number | null>;
   speed: number;
@@ -44,6 +46,8 @@ export interface UseTabPlayerResult {
   play: () => Promise<void>;
   stop: () => void;
   togglePlay: () => void;
+  startRawPreview: (startSec: number) => Promise<void>;
+  stopRawPreview: () => void;
   auditionEvent: (bar: NormalizedTabBar, eventIndex: number) => void;
   setSpeed: (nextSpeed: number) => void;
   updateMixer: (patch: Partial<StudioMixerState>) => void;
@@ -75,6 +79,8 @@ export function useTabPlayer({
   const playheadTrackTimeRef = useRef<number | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isRawPreviewPlaying, setIsRawPreviewPlaying] = useState(false);
+  const [rawPreviewTimeSec, setRawPreviewTimeSec] = useState<number | null>(null);
   const [playBeatIndex, setPlayBeatIndex] = useState<number | null>(null);
   const [speed, setSpeedState] = useState(1.0);
   const [mixer, setMixer] = useState<StudioMixerState>(DEFAULT_MIXER);
@@ -109,6 +115,8 @@ export function useTabPlayer({
     engineRef.current?.stop();
     playheadTrackTimeRef.current = null;
     setIsPlaying(false);
+    setIsRawPreviewPlaying(false);
+    setRawPreviewTimeSec(null);
     setPlayBeatIndex(null);
     setTrackError(null);
     setTrackStatusText(null);
@@ -146,16 +154,84 @@ export function useTabPlayer({
     engineRef.current?.stop();
     playheadTrackTimeRef.current = null;
     setIsPlaying(false);
+    setIsRawPreviewPlaying(false);
     setPlayBeatIndex(null);
     setIsRenderingTrack(false);
   }, []);
 
+  const stopRawPreview = useCallback(() => {
+    playReqSeqRef.current += 1;
+    engineRef.current?.stopRawPreview();
+    playheadTrackTimeRef.current = null;
+    setIsRawPreviewPlaying(false);
+    setIsRenderingTrack(false);
+  }, []);
+
+  const startRawPreview = useCallback(
+    async (startSec: number) => {
+      if (!audioSource || !inTauri || !renderRegionAudio) return;
+
+      const seq = ++playReqSeqRef.current;
+      const engine = getEngine();
+      engine.stop();
+      setIsPlaying(false);
+      setIsRawPreviewPlaying(false);
+      setIsRenderingTrack(true);
+      setTrackError(null);
+
+      const safeStart = Math.max(0, Math.floor(startSec * 100) / 100);
+      const regionEnd = safeStart + 35;
+
+      try {
+        const rendered = await renderRegionAudio(audioSource, safeStart, regionEnd, 1.0);
+        if (seq !== playReqSeqRef.current) return;
+
+        let decoded = bufferCacheRef.current.get(rendered.streamUrl);
+        if (!decoded) {
+          decoded = await engine.decodeAudioFromUrl(rendered.streamUrl);
+          if (bufferCacheRef.current.size >= 12) {
+            const firstKey = bufferCacheRef.current.keys().next().value;
+            if (firstKey) bufferCacheRef.current.delete(firstKey);
+          }
+          bufferCacheRef.current.set(rendered.streamUrl, decoded);
+        }
+        if (seq !== playReqSeqRef.current) return;
+
+        setIsRawPreviewPlaying(true);
+        setRawPreviewTimeSec(safeStart);
+        await engine.startRawPreview(
+          decoded,
+          rendered.regionStartSec,
+          Math.max(0, safeStart - rendered.regionStartSec),
+          (t) => {
+            playheadTrackTimeRef.current = t;
+            setRawPreviewTimeSec(t);
+          },
+          () => {
+            if (seq === playReqSeqRef.current) {
+              playheadTrackTimeRef.current = null;
+              setIsRawPreviewPlaying(false);
+            }
+          },
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setTrackError(msg);
+      } finally {
+        if (seq === playReqSeqRef.current) {
+          setIsRenderingTrack(false);
+        }
+      }
+    },
+    [audioSource, inTauri, renderRegionAudio, getEngine],
+  );
+
   // Stop when switching away from Tab Studio
   useEffect(() => {
-    if (!active && isPlayingRef.current) {
+    if (!active && (isPlayingRef.current || isRawPreviewPlaying)) {
       stop();
     }
-  }, [active, stop]);
+  }, [active, stop, isRawPreviewPlaying]);
 
   const resolveBackingBuffer = useCallback(
     async (
@@ -219,6 +295,7 @@ export function useTabPlayer({
     const seq = ++playReqSeqRef.current;
     const engine = getEngine();
     engine.stop();
+    setIsRawPreviewPlaying(false);
     engine.setMixer(mixer, Boolean(audioSource));
 
     const backing = await resolveBackingBuffer(timeline, seq);
@@ -260,18 +337,23 @@ export function useTabPlayer({
       bars: timeline.bars.map((b) => b.bar.number),
       speed: timeline.speed,
       region: timeline.renderRegion,
+      sync: studioState?.syncPoints ?? [],
       bpm: studioState?.bpmOverride ?? null,
       src: audioSource,
     });
-  }, [timeline, studioState?.bpmOverride, audioSource]);
+  }, [timeline, studioState?.syncPoints, studioState?.bpmOverride, audioSource]);
 
   const prevRestartKeyRef = useRef(restartKey);
   useEffect(() => {
     if (prevRestartKeyRef.current === restartKey) return;
     prevRestartKeyRef.current = restartKey;
-    if (isPlayingRef.current) {
-      void play();
-    }
+    if (!isPlayingRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (isPlayingRef.current) {
+        void play();
+      }
+    }, 220);
+    return () => window.clearTimeout(timer);
   }, [restartKey, play]);
 
   const auditionEvent = useCallback(
@@ -307,6 +389,8 @@ export function useTabPlayer({
 
   return {
     isPlaying,
+    isRawPreviewPlaying,
+    rawPreviewTimeSec,
     playBeatIndex,
     playheadTrackTimeRef,
     speed,
@@ -318,6 +402,8 @@ export function useTabPlayer({
     play,
     stop,
     togglePlay,
+    startRawPreview,
+    stopRawPreview,
     auditionEvent,
     setSpeed,
     updateMixer,

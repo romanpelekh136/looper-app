@@ -10,13 +10,32 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 pub const TARGET_BINS: usize = 4000;
-const MAX_BLOCKS: usize = TARGET_BINS * 2;
 const NOISE_FLOOR: f32 = 512.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaveformData {
     pub video_id: String,
+    pub bins: usize,
+    pub peaks: Vec<f32>,
+    pub rms: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioOverviewData {
+    pub source_key: String,
+    pub duration_sec: f64,
+    pub bins: usize,
+    pub peaks: Vec<f32>,
+    pub rms: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveformWindowData {
+    pub start_sec: f64,
+    pub end_sec: f64,
     pub bins: usize,
     pub peaks: Vec<f32>,
     pub rms: Vec<f32>,
@@ -32,6 +51,8 @@ struct BlockStats {
 #[derive(Debug)]
 pub struct WaveformAccumulator {
     blocks: Vec<BlockStats>,
+    target_bins: usize,
+    max_blocks: usize,
     samples_per_block: usize,
     current_peak: f32,
     current_sum_sq: f64,
@@ -47,8 +68,16 @@ impl Default for WaveformAccumulator {
 
 impl WaveformAccumulator {
     pub fn new() -> Self {
+        Self::with_target_bins(TARGET_BINS)
+    }
+
+    pub fn with_target_bins(target_bins: usize) -> Self {
+        let clamped = target_bins.clamp(64, 8000);
+        let max_blocks = clamped.saturating_mul(2);
         Self {
-            blocks: Vec::with_capacity(MAX_BLOCKS),
+            blocks: Vec::with_capacity(max_blocks),
+            target_bins: clamped,
+            max_blocks,
             samples_per_block: 1,
             current_peak: 0.0,
             current_sum_sq: 0.0,
@@ -97,7 +126,7 @@ impl WaveformAccumulator {
             self.current_sum_sq = 0.0;
             self.current_count = 0;
 
-            if self.blocks.len() >= MAX_BLOCKS {
+            if self.blocks.len() >= self.max_blocks {
                 self.merge_pairs();
             }
         }
@@ -125,7 +154,7 @@ impl WaveformAccumulator {
         self.samples_per_block = self.samples_per_block.saturating_mul(2);
     }
 
-    pub fn finalize(mut self, video_id: &str) -> WaveformData {
+    pub fn finalize_peaks_rms(mut self) -> (usize, Vec<f32>, Vec<f32>) {
         if self.current_count > 0 {
             self.blocks.push(BlockStats {
                 peak: self.current_peak,
@@ -136,15 +165,10 @@ impl WaveformAccumulator {
 
         let n = self.blocks.len();
         if n == 0 {
-            return WaveformData {
-                video_id: video_id.to_string(),
-                bins: 0,
-                peaks: Vec::new(),
-                rms: Vec::new(),
-            };
+            return (0, Vec::new(), Vec::new());
         }
 
-        let out_bins = n.min(TARGET_BINS);
+        let out_bins = n.min(self.target_bins);
         let mut raw_peaks = Vec::with_capacity(out_bins);
         let mut raw_rms = Vec::with_capacity(out_bins);
         let mut max_peak = 0.0_f32;
@@ -184,9 +208,14 @@ impl WaveformAccumulator {
             .map(|r| round_to_thousandth((r / denom).clamp(0.0, 1.0)))
             .collect();
 
+        (out_bins, peaks, rms)
+    }
+
+    pub fn finalize(self, video_id: &str) -> WaveformData {
+        let (bins, peaks, rms) = self.finalize_peaks_rms();
         WaveformData {
             video_id: video_id.to_string(),
-            bins: out_bins,
+            bins,
             peaks,
             rms,
         }
@@ -307,6 +336,225 @@ pub async fn generate_or_load_waveform(
     Ok(Some(data))
 }
 
+fn fnv1a_64(seed: u64, bytes: &[u8]) -> u64 {
+    let mut h = seed;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+pub fn overview_cache_path(
+    cache_dir: &Path,
+    source_key: &str,
+    modified_ms: u64,
+    file_len: u64,
+) -> PathBuf {
+    let payload = format!("{source_key}|{modified_ms}|{file_len}");
+    let h1 = fnv1a_64(0xcbf29ce484222325, payload.as_bytes());
+    let h2 = fnv1a_64(0xaf63bd4c8601b7df, payload.as_bytes());
+    cache_dir.join(format!("wf_overview_{h1:016x}{h2:016x}.json"))
+}
+
+pub fn build_window_waveform_args(
+    source: &Path,
+    start_sec: f64,
+    end_sec: f64,
+    sample_rate: u32,
+) -> Vec<String> {
+    let clamped_start = if start_sec.is_finite() {
+        start_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let clamped_end = if end_sec.is_finite() {
+        end_sec.max(clamped_start + 0.25)
+    } else {
+        clamped_start + 1.0
+    };
+    let dur = (clamped_end - clamped_start).clamp(0.25, 120.0);
+    let fast_seek = (clamped_start - 2.0).max(0.0);
+    let fine_offset = (clamped_start - fast_seek).max(0.0);
+
+    vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-nostdin".to_string(),
+        "-ss".to_string(),
+        format!("{fast_seek:.3}"),
+        "-i".to_string(),
+        source.to_string_lossy().into_owned(),
+        "-ss".to_string(),
+        format!("{fine_offset:.3}"),
+        "-t".to_string(),
+        format!("{dur:.3}"),
+        "-vn".to_string(),
+        "-ac".to_string(),
+        "1".to_string(),
+        "-ar".to_string(),
+        sample_rate.to_string(),
+        "-f".to_string(),
+        "s16le".to_string(),
+        "pipe:1".to_string(),
+    ]
+}
+
+async fn run_ffmpeg_pcm_stream(
+    ffmpeg_path: &Path,
+    args: &[String],
+    target_bins: usize,
+) -> Result<(usize, Vec<f32>, Vec<f32>, u64), String> {
+    let mut cmd = Command::new(ffmpeg_path);
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_hidden_command(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start ffmpeg: {e}"))?;
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture ffmpeg stdout".to_string())?;
+
+    let mut acc = WaveformAccumulator::with_target_bins(target_bins);
+    let mut total_bytes: u64 = 0;
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        match stdout.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                total_bytes = total_bytes.saturating_add(n as u64);
+                acc.push_s16le_bytes(&buf[..n]);
+            }
+            Err(e) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(format!("Failed reading waveform stream: {e}"));
+            }
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| format!("Failed waiting for ffmpeg: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("ffmpeg exited with status {:?}", output.status.code())
+        } else {
+            stderr
+        });
+    }
+
+    let (bins, peaks, rms) = acc.finalize_peaks_rms();
+    Ok((bins, peaks, rms, total_bytes / 2))
+}
+
+pub async fn generate_or_load_audio_overview(
+    data_dir: &Path,
+    source: &crate::audio_render::AudioSourceKind,
+) -> Result<AudioOverviewData, String> {
+    let source_path = crate::audio_render::find_audio_source(data_dir, source)?;
+    let meta = std::fs::metadata(&source_path)
+        .map_err(|e| format!("Cannot read audio metadata: {e}"))?;
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let file_len = meta.len();
+    let source_key = source_path.to_string_lossy().into_owned();
+
+    let cdir = cache_dir(data_dir);
+    let _ = tokio::fs::create_dir_all(&cdir).await;
+    let cache_path = overview_cache_path(&cdir, &source_key, modified_ms, file_len);
+
+    if let Ok(bytes) = tokio::fs::read(&cache_path).await {
+        if let Ok(cached) = serde_json::from_slice::<AudioOverviewData>(&bytes) {
+            if cached.bins > 0
+                && cached.duration_sec > 0.0
+                && cached.peaks.len() == cached.bins
+                && cached.rms.len() == cached.bins
+            {
+                return Ok(cached);
+            }
+        }
+    }
+
+    let ffmpeg_path = find_binary(data_dir, "ffmpeg.exe").ok_or_else(|| {
+        "ffmpeg.exe was not found in PATH or %APPDATA%\\GuitarLooper\\bin".to_string()
+    })?;
+
+    let args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-nostdin".to_string(),
+        "-i".to_string(),
+        source_key.clone(),
+        "-vn".to_string(),
+        "-ac".to_string(),
+        "1".to_string(),
+        "-ar".to_string(),
+        "8000".to_string(),
+        "-f".to_string(),
+        "s16le".to_string(),
+        "pipe:1".to_string(),
+    ];
+
+    let (bins, peaks, rms, total_samples) = run_ffmpeg_pcm_stream(&ffmpeg_path, &args, 2000).await?;
+    if bins == 0 || total_samples == 0 {
+        return Err("Audio stream contained no decoded samples".to_string());
+    }
+
+    let overview = AudioOverviewData {
+        source_key,
+        duration_sec: (total_samples as f64) / 8000.0,
+        bins,
+        peaks,
+        rms,
+    };
+
+    let _ = storage::atomic_write_json(&cache_path, &overview);
+    Ok(overview)
+}
+
+pub async fn generate_waveform_window(
+    data_dir: &Path,
+    source: &crate::audio_render::AudioSourceKind,
+    start_sec: f64,
+    end_sec: f64,
+    bins: usize,
+) -> Result<WaveformWindowData, String> {
+    if !start_sec.is_finite() || !end_sec.is_finite() || end_sec <= start_sec {
+        return Err("Invalid waveform window bounds".to_string());
+    }
+
+    let source_path = crate::audio_render::find_audio_source(data_dir, source)?;
+    let ffmpeg_path = find_binary(data_dir, "ffmpeg.exe").ok_or_else(|| {
+        "ffmpeg.exe was not found in PATH or %APPDATA%\\GuitarLooper\\bin".to_string()
+    })?;
+
+    let clamped_start = start_sec.max(0.0);
+    let clamped_end = (clamped_start + (end_sec - clamped_start).clamp(0.25, 120.0)).max(clamped_start + 0.25);
+    let clamped_bins = bins.clamp(128, 3000);
+    let args = build_window_waveform_args(&source_path, clamped_start, clamped_end, 16_000);
+    let (out_bins, peaks, rms, _) = run_ffmpeg_pcm_stream(&ffmpeg_path, &args, clamped_bins).await?;
+
+    Ok(WaveformWindowData {
+        start_sec: clamped_start,
+        end_sec: clamped_end,
+        bins: out_bins,
+        peaks,
+        rms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,7 +638,7 @@ mod tests {
                 acc.push_sample(600);
             }
         }
-        assert!(acc.blocks.len() < MAX_BLOCKS);
+        assert!(acc.blocks.len() < acc.max_blocks);
         assert!(acc.samples_per_block > 1);
 
         let wf = acc.finalize("dQw4w9WgXcQ");
@@ -432,5 +680,33 @@ mod tests {
         storage::atomic_write_json(&path, &data).unwrap();
         let loaded: WaveformData = storage::read_json_or_default(&path).unwrap();
         assert_eq!(loaded, data);
+    }
+
+    #[test]
+    fn accumulator_supports_custom_target_bins_and_window_args() {
+        let mut acc = WaveformAccumulator::with_target_bins(256);
+        for i in 0..2048 {
+            acc.push_sample(if i == 1024 { 24_000 } else { 400 });
+        }
+        let (bins, peaks, rms) = acc.finalize_peaks_rms();
+        assert_eq!(bins, 256);
+        assert_eq!(peaks.len(), 256);
+        assert_eq!(rms.len(), 256);
+        assert_eq!(peaks[128], 1.0);
+
+        let args = build_window_waveform_args(Path::new("C:\\music\\song.mp3"), 142.5, 150.0, 16_000);
+        let ss_indices: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| if a == "-ss" { Some(i) } else { None })
+            .collect();
+        assert_eq!(ss_indices.len(), 2);
+        assert_eq!(args[ss_indices[0] + 1], "140.500");
+        assert_eq!(args[ss_indices[1] + 1], "2.000");
+
+        let dir = tempdir().unwrap();
+        let p1 = overview_cache_path(dir.path(), "track.mp3", 1000, 5000);
+        let p2 = overview_cache_path(dir.path(), "track.mp3", 1001, 5000);
+        assert_ne!(p1, p2);
     }
 }

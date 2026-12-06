@@ -5,18 +5,19 @@ import {
   Info,
   RefreshCw,
 } from 'lucide-react';
-import { renderPracticeAudio } from '../../lib/api';
+import { getAudioOverview, renderPracticeAudio } from '../../lib/api';
 import { formatBarSelectionSummary } from '../../lib/tab/selection';
 import type { Song } from '../../types';
-import type { AudioSourceKind } from '../../types/tab';
-import { AudioOverlayPanel } from './components/AudioOverlayPanel';
+import type { AudioOverviewData, AudioSourceKind } from '../../types/tab';
 import { BarStrip } from './components/BarStrip';
 import { HitCards } from './components/HitCards';
 import { MiniTab } from './components/MiniTab';
+import { MiniWaveformStrip } from './components/MiniWaveformStrip';
 import { MixerPopover } from './components/MixerPopover';
 import { PracticeGroupsPanel } from './components/PracticeGroupsPanel';
 import { ReviewPanel } from './components/ReviewPanel';
 import { StringsView } from './components/StringsView';
+import { SyncWorkspace } from './components/SyncWorkspace';
 import { TabListPanel } from './components/TabListPanel';
 import { TabTransportBar, type TabStudioMode } from './components/TabTransportBar';
 import { useTabPlayer } from './hooks/useTabPlayer';
@@ -88,6 +89,9 @@ export function TabStudio({
   const [leftAutoCollapsed, setLeftAutoCollapsed] = useState(false);
   const [rightOpen, setRightOpen] = useState(true);
   const [rightTab, setRightTab] = useState<RightPaneTab>('groups');
+  const [overview, setOverview] = useState<AudioOverviewData | null>(null);
+  const [isLoadingOverview, setIsLoadingOverview] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
 
   const {
     tabsDir,
@@ -153,13 +157,18 @@ export function TabStudio({
 
   const {
     isPlaying,
+    isRawPreviewPlaying,
+    rawPreviewTimeSec,
     playBeatIndex,
+    playheadTrackTimeRef,
     speed,
     mixer,
     isRenderingTrack,
     trackStatusText,
     trackError,
     togglePlay,
+    startRawPreview,
+    stopRawPreview,
     auditionEvent,
     setSpeed,
     updateMixer,
@@ -174,6 +183,44 @@ export function TabStudio({
     onPatchStudioState: patchStudioState,
     onPlayheadTick: handlePlayheadTick,
   });
+
+  // Load audio overview waveform whenever audioSource changes
+  const audioSourceKey = audioSource
+    ? audioSource.kind === 'youtube'
+      ? `yt:${audioSource.videoId}`
+      : `file:${audioSource.path}`
+    : '';
+  useEffect(() => {
+    if (!inTauri || !audioSource) {
+      setOverview(null);
+      setOverviewError(null);
+      setIsLoadingOverview(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingOverview(true);
+    setOverviewError(null);
+    void getAudioOverview(audioSource)
+      .then((res) => {
+        if (!cancelled) {
+          setOverview(res);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setOverview(null);
+          setOverviewError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingOverview(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inTauri, audioSourceKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!active || modalOpen || !normalizedProject) return;
@@ -383,21 +430,34 @@ export function TabStudio({
             />
 
             {studioMode === 'sync' ? (
-              <AudioOverlayPanel
+              <SyncWorkspace
                 inTauri={inTauri}
                 project={normalizedProject}
                 studioState={studioState}
+                selectedBars={selectedBars}
                 activeBarNumber={activeBar.number}
                 librarySongs={librarySongs}
                 cachedVideoIds={cachedVideoIds}
                 looperCurrentTime={looperCurrentTime}
                 looperYoutubeId={looperYoutubeId}
                 audioSource={audioSource}
+                overview={overview}
+                isLoadingOverview={isLoadingOverview}
+                overviewError={overviewError}
                 mixer={mixer}
+                isPlaying={isPlaying}
+                isRawPreviewPlaying={isRawPreviewPlaying}
+                isRenderingTrack={isRenderingTrack}
+                rawPreviewTimeSec={rawPreviewTimeSec}
+                playheadTrackTimeRef={playheadTrackTimeRef}
                 trackStatusText={trackStatusText}
                 trackError={trackError}
+                onTogglePlayOverlay={togglePlay}
+                onStartRawPreview={(sec) => void startRawPreview(sec)}
+                onStopRawPreview={stopRawPreview}
                 onMixerChange={updateMixer}
                 onPatchStudioState={patchStudioState}
+                onSelectBar={(barNum) => focusBarAndEvent(barNum, 0, false)}
                 onDonePractice={() => setStudioMode('practice')}
               />
             ) : (
@@ -414,6 +474,19 @@ export function TabStudio({
                   }
                   onStepActiveBar={stepActiveBar}
                 />
+
+                {audioSource && (
+                  <MiniWaveformStrip
+                    overview={overview}
+                    bars={normalizedProject.bars}
+                    selectedBars={selectedBars}
+                    syncPoints={studioState?.syncPoints ?? []}
+                    bpmOverride={studioState?.bpmOverride}
+                    isPlaying={isPlaying}
+                    playheadTrackTimeRef={playheadTrackTimeRef}
+                    onOpenSync={() => setStudioMode('sync')}
+                  />
+                )}
 
                 {(trackStatusText || trackError) && audioSource && (
                   <div

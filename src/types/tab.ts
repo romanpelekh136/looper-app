@@ -192,6 +192,22 @@ export interface RenderPracticeAudioResult {
   usedFilter: string;
 }
 
+export interface AudioOverviewData {
+  sourceKey: string;
+  durationSec: number;
+  bins: number;
+  peaks: number[];
+  rms: number[];
+}
+
+export interface WaveformWindowData {
+  startSec: number;
+  endSec: number;
+  bins: number;
+  peaks: number[];
+  rms: number[];
+}
+
 export interface NormalizedTabEvent {
   index: number;
   startTick: number;

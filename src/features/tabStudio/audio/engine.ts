@@ -43,6 +43,13 @@ export class TabAudioEngine {
   private schedulerId: number | null = null;
   private rafId: number | null = null;
 
+  private isRawPreviewPlaying = false;
+  private rawPreviewNode: AudioBufferSourceNode | null = null;
+  private rawPreviewGain: GainNode | null = null;
+  private rawPreviewRafId: number | null = null;
+  private rawPreviewStartAudioTime = 0;
+  private rawPreviewBaseTrackSec = 0;
+
   private originAudioTime = 0;
   private lastScheduledAbsTime = 0;
   private activeTimeline: CycleTimeline | null = null;
@@ -329,6 +336,83 @@ export class TabAudioEngine {
     }
   }
 
+  async startRawPreview(
+    buffer: AudioBuffer,
+    bufferRegionStartSec: number,
+    offsetInBufferSec: number,
+    onTimeTick: (trackSec: number) => void,
+    onEnded: () => void,
+  ): Promise<void> {
+    this.stop();
+    const ctx = await this.ensureReady();
+    if (!this.amp) return;
+
+    this.amp.setMixer(this.activeMixer, false);
+
+    const safeOffset = Math.max(0, Math.min(buffer.duration - 0.05, offsetInBufferSec));
+    const playableDur = Math.max(0.05, buffer.duration - safeOffset);
+    const startAudio = ctx.currentTime + 0.02;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const gain = ctx.createGain();
+    const fadeSec = Math.min(0.015, playableDur * 0.2);
+    gain.gain.setValueAtTime(0.0001, startAudio);
+    gain.gain.linearRampToValueAtTime(1, startAudio + fadeSec);
+
+    src.connect(gain);
+    gain.connect(this.amp.trackGainNode);
+    src.start(startAudio, safeOffset, playableDur);
+
+    this.isRawPreviewPlaying = true;
+    this.rawPreviewNode = src;
+    this.rawPreviewGain = gain;
+    this.rawPreviewStartAudioTime = startAudio;
+    this.rawPreviewBaseTrackSec = bufferRegionStartSec + safeOffset;
+
+    src.onended = () => {
+      if (this.rawPreviewNode !== src) return;
+      this.stopRawPreview();
+      onEnded();
+    };
+
+    const tickRaw = () => {
+      if (!this.isRawPreviewPlaying || !this.ctx || this.rawPreviewNode !== src) {
+        return;
+      }
+      const elapsed = Math.max(0, this.ctx.currentTime - this.rawPreviewStartAudioTime);
+      onTimeTick(this.rawPreviewBaseTrackSec + elapsed);
+      this.rawPreviewRafId = window.requestAnimationFrame(tickRaw);
+    };
+    this.rawPreviewRafId = window.requestAnimationFrame(tickRaw);
+  }
+
+  stopRawPreview(): void {
+    this.isRawPreviewPlaying = false;
+    if (this.rawPreviewRafId !== null) {
+      window.cancelAnimationFrame(this.rawPreviewRafId);
+      this.rawPreviewRafId = null;
+    }
+    const src = this.rawPreviewNode;
+    const gain = this.rawPreviewGain;
+    this.rawPreviewNode = null;
+    this.rawPreviewGain = null;
+
+    if (src && this.ctx) {
+      const now = this.ctx.currentTime;
+      try {
+        if (gain) {
+          gain.gain.cancelScheduledValues(now);
+          gain.gain.setValueAtTime(gain.gain.value, now);
+          gain.gain.linearRampToValueAtTime(0.0001, now + 0.015);
+        }
+        src.stop(now + 0.02);
+      } catch {
+        // ignore already stopped
+      }
+    }
+  }
+
   async start(
     timeline: CycleTimeline,
     project: NormalizedTabProject,
@@ -380,6 +464,7 @@ export class TabAudioEngine {
     this.scheduledCycles.clear();
     this.postKs({ type: 'stopAll' });
     this.stopActiveTrackNodes();
+    this.stopRawPreview();
   }
 
   async auditionEvent(

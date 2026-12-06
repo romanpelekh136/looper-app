@@ -250,6 +250,25 @@ async fn render_practice_audio(
     .await
 }
 
+#[tauri::command]
+async fn get_audio_overview(
+    source: audio_render::AudioSourceKind,
+) -> Result<waveform::AudioOverviewData, String> {
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    waveform::generate_or_load_audio_overview(&data_dir, &source).await
+}
+
+#[tauri::command]
+async fn get_waveform_window(
+    source: audio_render::AudioSourceKind,
+    start_sec: f64,
+    end_sec: f64,
+    bins: usize,
+) -> Result<waveform::WaveformWindowData, String> {
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    waveform::generate_waveform_window(&data_dir, &source, start_sec, end_sec, bins).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
@@ -290,7 +309,9 @@ pub fn run() {
             read_tab_project,
             read_studio_state,
             write_studio_state,
-            render_practice_audio
+            render_practice_audio,
+            get_audio_overview,
+            get_waveform_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
