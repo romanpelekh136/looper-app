@@ -149,6 +149,8 @@ pub struct AppSettings {
     pub volume: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tabs_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_soundfont: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -189,6 +191,7 @@ impl Default for AppSettings {
             global_hotkeys,
             volume: 1.0,
             tabs_folder: None,
+            tab_soundfont: None,
         }
     }
 }
@@ -252,6 +255,17 @@ pub fn normalize_settings(mut settings: AppSettings) -> AppSettings {
 
     settings.tabs_folder = settings
         .tabs_folder
+        .and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+
+    settings.tab_soundfont = settings
+        .tab_soundfont
         .and_then(|s| {
             let trimmed = s.trim();
             if trimmed.is_empty() {

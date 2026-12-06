@@ -208,6 +208,34 @@ export interface WaveformWindowData {
   rms: number[];
 }
 
+export interface SoundFontEntry {
+  fileName: string;
+  sizeBytes: number;
+  streamUrl: string;
+}
+
+export interface SoundFontPresetInfo {
+  id: string;
+  name: string;
+  fileName: string;
+  sizeHintMb: number;
+  installed: boolean;
+}
+
+export interface SoundFontListResponse {
+  soundfontsDir: string;
+  installed: SoundFontEntry[];
+  catalog: SoundFontPresetInfo[];
+  activeFileName: string | null;
+}
+
+export interface SoundFontDownloadProgress {
+  presetId: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+}
+
 export interface NormalizedTabEvent {
   index: number;
   startTick: number;

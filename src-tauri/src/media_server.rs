@@ -12,6 +12,7 @@ pub struct MediaServer {
     port: u16,
     token: String,
     cache_dir: PathBuf,
+    soundfonts_dir: PathBuf,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,22 +23,31 @@ pub enum ByteRangeResult {
 }
 
 impl MediaServer {
-    pub async fn start(cache_dir: PathBuf) -> Result<Self, std::io::Error> {
+    pub async fn start(cache_dir: PathBuf, soundfonts_dir: PathBuf) -> Result<Self, std::io::Error> {
         tokio::fs::create_dir_all(&cache_dir).await?;
+        tokio::fs::create_dir_all(&soundfonts_dir).await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let token = Uuid::new_v4().simple().to_string();
 
         let server_token = token.clone();
         let server_cache_dir = cache_dir.clone();
+        let server_soundfonts_dir = soundfonts_dir.clone();
         tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {
                         let conn_token = server_token.clone();
                         let conn_cache_dir = server_cache_dir.clone();
+                        let conn_soundfonts_dir = server_soundfonts_dir.clone();
                         tokio::spawn(async move {
-                            let _ = handle_connection(stream, &conn_token, &conn_cache_dir).await;
+                            let _ = handle_connection(
+                                stream,
+                                &conn_token,
+                                &conn_cache_dir,
+                                &conn_soundfonts_dir,
+                            )
+                            .await;
                         });
                     }
                     Err(_) => break,
@@ -49,6 +59,7 @@ impl MediaServer {
             port,
             token,
             cache_dir,
+            soundfonts_dir,
         })
     }
 
@@ -64,12 +75,40 @@ impl MediaServer {
         &self.cache_dir
     }
 
+    pub fn soundfonts_dir(&self) -> &PathBuf {
+        &self.soundfonts_dir
+    }
+
     pub fn stream_url(&self, filename: &str) -> String {
         format!(
             "http://127.0.0.1:{}/media/{}/{}",
             self.port, self.token, filename
         )
     }
+
+    pub fn soundfont_url(&self, filename: &str) -> String {
+        format!(
+            "http://127.0.0.1:{}/soundfont/{}/{}",
+            self.port, self.token, filename
+        )
+    }
+}
+
+pub fn is_valid_soundfont_filename(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 128
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(".sf2") || lower.len() <= 4 {
+        return false;
+    }
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
 }
 
 pub fn is_valid_media_filename(name: &str) -> bool {
@@ -103,6 +142,8 @@ pub fn is_valid_media_filename(name: &str) -> bool {
 pub fn content_type_for_filename(name: &str) -> &'static str {
     if name.ends_with(".flac") {
         "audio/flac"
+    } else if name.to_ascii_lowercase().ends_with(".sf2") {
+        "application/octet-stream"
     } else {
         "video/mp4"
     }
@@ -201,6 +242,7 @@ async fn handle_connection(
     mut stream: TcpStream,
     expected_token: &str,
     cache_dir: &PathBuf,
+    soundfonts_dir: &PathBuf,
 ) -> Result<(), std::io::Error> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -250,9 +292,14 @@ async fn handle_connection(
     }
 
     let path = raw_target.split('?').next().unwrap_or(raw_target);
-    let Some(rest) = path.strip_prefix("/media/") else {
+    let (base_dir, rest, is_soundfont) = if let Some(r) = path.strip_prefix("/media/") {
+        (cache_dir, r, false)
+    } else if let Some(r) = path.strip_prefix("/soundfont/") {
+        (soundfonts_dir, r, true)
+    } else {
         return write_simple_response(stream, "404 Not Found", "").await;
     };
+
     let Some((req_token, filename)) = rest.split_once('/') else {
         return write_simple_response(stream, "404 Not Found", "").await;
     };
@@ -261,11 +308,16 @@ async fn handle_connection(
         return write_simple_response(stream, "403 Forbidden", "").await;
     }
 
-    if !is_valid_media_filename(filename) {
+    let valid_name = if is_soundfont {
+        is_valid_soundfont_filename(filename)
+    } else {
+        is_valid_media_filename(filename)
+    };
+    if !valid_name {
         return write_simple_response(stream, "404 Not Found", "").await;
     }
 
-    let file_path = cache_dir.join(filename);
+    let file_path = base_dir.join(filename);
     let mut file = match File::open(&file_path).await {
         Ok(f) => f,
         Err(_) => return write_simple_response(stream, "404 Not Found", "").await,
@@ -360,6 +412,12 @@ mod tests {
         assert!(!is_valid_media_filename("render_short.flac"));
         assert!(!is_valid_media_filename("render_GGGGGGGGGGGGGGGG.flac"));
         assert!(!is_valid_media_filename("../render_0123456789abcdef.flac"));
+
+        assert!(is_valid_soundfont_filename("GeneralUser-GS.sf2"));
+        assert!(is_valid_soundfont_filename("Fender_Jaguar.SF2"));
+        assert!(!is_valid_soundfont_filename("../evil.sf2"));
+        assert!(!is_valid_soundfont_filename("bad file.sf2"));
+        assert!(!is_valid_soundfont_filename("guitar.mp3"));
     }
 
     #[test]
@@ -425,13 +483,16 @@ mod tests {
     #[tokio::test]
     async fn serves_full_and_partial_206_content_over_localhost() {
         let dir = tempdir().unwrap();
+        let sf_dir = dir.path().join("soundfonts");
         let filename = "dQw4w9WgXcQ_720p.mp4";
         let payload: Vec<u8> = (0u32..1024).map(|i| (i % 251) as u8).collect();
         tokio::fs::write(dir.path().join(filename), &payload)
             .await
             .unwrap();
+        tokio::fs::create_dir_all(&sf_dir).await.unwrap();
+        tokio::fs::write(sf_dir.join("test_bank.sf2"), b"RIFF1234sfbk").await.unwrap();
 
-        let server = MediaServer::start(dir.path().to_path_buf()).await.unwrap();
+        let server = MediaServer::start(dir.path().to_path_buf(), sf_dir).await.unwrap();
         let port = server.port();
         let token = server.token().to_string();
 
@@ -497,5 +558,14 @@ mod tests {
         )
         .await;
         assert!(headers.starts_with("HTTP/1.1 404 Not Found"));
+
+        // 7. Valid SoundFont GET -> 200 OK
+        let (headers, body) = raw_http_request(
+            port,
+            &format!("GET /soundfont/{token}/test_bank.sf2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        )
+        .await;
+        assert!(headers.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(body, b"RIFF1234sfbk");
     }
 }

@@ -1,3 +1,4 @@
+import { parseSoundFont2 } from '../../../lib/tab/sf2';
 import { resolveNoteFrequency } from '../../../lib/tab/ticks';
 import {
   locateCyclePosition,
@@ -15,6 +16,7 @@ import type {
 } from '../../../types/tab';
 import { GuitarAmpChain } from './ampChain';
 import { createKarplusStrongNode, type KsWorkletMessage } from './ks-worklet';
+import { Sf2GuitarSampler } from './sf2Sampler';
 
 export interface BackingBufferInfo {
   buffer: AudioBuffer;
@@ -33,10 +35,17 @@ function slideSemitonesFor(slide: TabNote['slide']): number {
   return 0;
 }
 
+function freqToMidi(freq: number): number {
+  return Math.round(69 + 12 * Math.log2(Math.max(20, freq) / 440));
+}
+
 export class TabAudioEngine {
   private ctx: AudioContext | null = null;
   private amp: GuitarAmpChain | null = null;
   private ksNode: AudioWorkletNode | null = null;
+  private sf2Sampler: Sf2GuitarSampler | null = null;
+  private loadedSf2Url: string | null = null;
+  private loadedSf2Name: string | null = null;
   private initPromise: Promise<void> | null = null;
 
   private isPlaying = false;
@@ -100,6 +109,36 @@ export class TabAudioEngine {
     return this.ctx;
   }
 
+  async loadSoundFontFromUrl(url: string, label: string): Promise<string> {
+    if (this.loadedSf2Url === url && this.sf2Sampler) {
+      return this.loadedSf2Name ?? label;
+    }
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch SoundFont (${res.status})`);
+    }
+    const buf = await res.arrayBuffer();
+    const parsed = parseSoundFont2(buf);
+    const sampler = new Sf2GuitarSampler(parsed);
+    this.sf2Sampler = sampler;
+    this.loadedSf2Url = url;
+    this.loadedSf2Name = parsed.name || label;
+    return this.loadedSf2Name;
+  }
+
+  clearSoundFont(): void {
+    if (this.ctx && this.sf2Sampler) {
+      this.sf2Sampler.stopAll(this.ctx);
+    }
+    this.sf2Sampler = null;
+    this.loadedSf2Url = null;
+    this.loadedSf2Name = null;
+  }
+
+  getLoadedSoundFontName(): string | null {
+    return this.loadedSf2Name;
+  }
+
   setMixer(mixer: StudioMixerState, hasTrack: boolean): void {
     this.activeMixer = { ...mixer };
     if (this.amp) {
@@ -140,7 +179,36 @@ export class TabAudioEngine {
     if (freq === null) return;
 
     const ringDur = Math.max(0.14, sustainSec * 1.05);
-    if (this.ksNode) {
+    const velocity = note.ghost ? 0.45 : note.accent ? 1.12 : 0.85;
+
+    if (this.sf2Sampler) {
+      const tone = this.activeMixer.tone;
+      const destBus = this.sf2Sampler.isTonePreDistorted(tone)
+        ? this.amp.preampedGuitarBus
+        : this.amp.guitarInputBus;
+      const midiNote = freqToMidi(freq);
+
+      this.sf2Sampler.scheduleGuitarNote(
+        this.ctx,
+        destBus,
+        tone,
+        midiNote,
+        startTimeSec,
+        ringDur,
+        {
+          velocity,
+          palmMute: note.palmMute,
+          dead: note.dead,
+          harmonic: note.harmonic,
+          legato: Boolean(note.hammer || note.pull),
+          letRing: note.letRing,
+          bendSemitones: note.bend?.semitones ?? 0,
+          bendRelease: note.bend?.release ?? false,
+          vibrato: note.vibrato,
+          slideSemitones: slideSemitonesFor(note.slide),
+        },
+      );
+    } else if (this.ksNode) {
       const startSample = Math.max(
         this.ctx.currentTime * this.ctx.sampleRate,
         startTimeSec * this.ctx.sampleRate,
@@ -150,7 +218,7 @@ export class TabAudioEngine {
         startSample: Math.round(startSample),
         freq,
         durationSec: ringDur,
-        velocity: note.ghost ? 0.45 : note.accent ? 1.12 : 0.85,
+        velocity,
         palmMute: note.palmMute,
         dead: note.dead,
         harmonic: note.harmonic,
@@ -196,23 +264,41 @@ export class TabAudioEngine {
     project: NormalizedTabProject,
     barAudioStart: number,
   ): void {
-    if (!this.amp || !this.activeMixer.backingEnabled) return;
+    if (!this.ctx || !this.amp || !this.activeMixer.backingEnabled) return;
 
     const bassFreq = resolveRootBassFreq(sBar.bar, project.tuning, project.capo);
+    const bassMidi = freqToMidi(bassFreq);
     const beatsCount = Math.max(1, sBar.bar.timeSignature[0]);
     const beatDur = sBar.cycleDurationRealSec / beatsCount;
+    const useSf2Bass = Boolean(this.sf2Sampler?.resolved.bass);
+    const useSf2Drums = Boolean(this.sf2Sampler?.resolved.drums);
 
     for (let i = 0; i < beatsCount * 2; i++) {
-      this.amp.scheduleBass(
-        bassFreq,
-        barAudioStart + i * 0.5 * beatDur,
-        0.44 * beatDur,
-      );
+      const t = barAudioStart + i * 0.5 * beatDur;
+      const dur = 0.44 * beatDur;
+      if (useSf2Bass && this.sf2Sampler) {
+        this.sf2Sampler.scheduleBackingBass(
+          this.ctx,
+          this.amp.backingGainNode,
+          bassMidi,
+          t,
+          dur,
+        );
+      } else {
+        this.amp.scheduleBass(bassFreq, t, dur);
+      }
     }
 
     for (let b = 0; b < beatsCount; b++) {
       const t = barAudioStart + b * beatDur;
-      if (b % 2 === 0) {
+      if (useSf2Drums && this.sf2Sampler) {
+        this.sf2Sampler.scheduleBackingDrum(
+          this.ctx,
+          this.amp.backingGainNode,
+          b % 2 === 0 ? 36 : 38,
+          t,
+        );
+      } else if (b % 2 === 0) {
         this.amp.scheduleKick(t);
       } else {
         this.amp.scheduleSnare(t);
@@ -463,6 +549,9 @@ export class TabAudioEngine {
     }
     this.scheduledCycles.clear();
     this.postKs({ type: 'stopAll' });
+    if (this.ctx && this.sf2Sampler) {
+      this.sf2Sampler.stopAll(this.ctx);
+    }
     this.stopActiveTrackNodes();
     this.stopRawPreview();
   }
@@ -502,6 +591,9 @@ export class TabAudioEngine {
     }
     this.amp = null;
     this.ksNode = null;
+    this.sf2Sampler = null;
+    this.loadedSf2Url = null;
+    this.loadedSf2Name = null;
     this.initPromise = null;
   }
 }

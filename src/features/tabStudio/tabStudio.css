@@ -405,6 +405,38 @@
   gap: 4px;
 }
 
+.tab-sf-control {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tab-sf-select {
+  width: 100%;
+}
+
+.tab-sf-status {
+  font-size: 10px;
+  color: #404040;
+  line-height: 1.3;
+}
+
+.tab-sf-status .is-ready {
+  color: #166534;
+  font-weight: 700;
+}
+
+.tab-sf-status .is-error {
+  color: #8b0000;
+  font-weight: 700;
+}
+
+.tab-sf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 /* Practice View Switcher & Compact Status */
 .tab-view-bar {
   display: flex;

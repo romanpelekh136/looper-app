@@ -568,6 +568,18 @@ export function App() {
     }
   };
 
+  const handleTabSoundfontChange = (fileName: string | undefined) => {
+    const trimmed = fileName?.trim();
+    const next: AppSettings = {
+      ...settings,
+      tabSoundfont: trimmed ? trimmed : undefined,
+    };
+    setSettings(next);
+    if (inTauri) {
+      void saveSettings(next).catch(() => {});
+    }
+  };
+
   const handleSwitchTab = (nextTab: 'looper' | 'tabStudio') => {
     if (nextTab === activeTab) return;
     if (nextTab === 'tabStudio') {
@@ -863,11 +875,13 @@ export function App() {
         active={activeTab === 'tabStudio'}
         modalOpen={settingsOpen || deleteTarget !== null}
         tabsFolder={settings.tabsFolder}
+        tabSoundfont={settings.tabSoundfont}
         librarySongs={library.songs}
         cachedVideoIds={cachedVideoIdSet}
         looperCurrentTime={currentTime}
         looperYoutubeId={metadata?.youtubeId ?? null}
         onOpenSettings={() => openSettings(null)}
+        onTabSoundfontChange={handleTabSoundfontChange}
         onStatusChange={setTabStatus}
       />
 

@@ -1,5 +1,6 @@
 pub mod audio_render;
 pub mod media_server;
+pub mod soundfonts;
 pub mod storage;
 pub mod tabs;
 pub mod waveform;
@@ -269,6 +270,47 @@ async fn get_waveform_window(
     waveform::generate_waveform_window(&data_dir, &source, start_sec, end_sec, bins).await
 }
 
+#[tauri::command]
+async fn list_soundfonts(
+    state: State<'_, AppState>,
+) -> Result<soundfonts::SoundFontListResponse, String> {
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let settings = storage::load_settings(&data_dir).map_err(|e| e.to_string())?;
+    let sf_dir = soundfonts::soundfonts_dir(&data_dir);
+    soundfonts::list_soundfonts_in_dir(
+        &sf_dir,
+        &state.media_server,
+        settings.tab_soundfont.as_deref(),
+    )
+}
+
+#[tauri::command]
+async fn download_soundfont(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    preset_id: String,
+) -> Result<soundfonts::SoundFontEntry, String> {
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    soundfonts::download_soundfont(&app, &data_dir, &state.media_server, &preset_id).await
+}
+
+#[tauri::command]
+async fn import_local_soundfont(
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<soundfonts::SoundFontEntry, String> {
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let sf_dir = soundfonts::soundfonts_dir(&data_dir);
+    soundfonts::import_local_soundfont_to_dir(&sf_dir, &state.media_server, Path::new(&source_path))
+}
+
+#[tauri::command]
+async fn delete_soundfont(file_name: String) -> Result<(), String> {
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let sf_dir = soundfonts::soundfonts_dir(&data_dir);
+    soundfonts::delete_soundfont_in_dir(&sf_dir, &file_name)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
@@ -280,7 +322,8 @@ pub fn run() {
         .setup(|app| {
             let data_dir = storage::app_data_dir()?;
             let cdir = ytdlp::cache_dir(&data_dir);
-            let media_server = tauri::async_runtime::block_on(MediaServer::start(cdir))?;
+            let sfdir = soundfonts::soundfonts_dir(&data_dir);
+            let media_server = tauri::async_runtime::block_on(MediaServer::start(cdir, sfdir))?;
             app.manage(AppState {
                 media_server: Arc::new(media_server),
                 downloads: DownloadManager::default(),
@@ -311,7 +354,11 @@ pub fn run() {
             write_studio_state,
             render_practice_audio,
             get_audio_overview,
-            get_waveform_window
+            get_waveform_window,
+            list_soundfonts,
+            download_soundfont,
+            import_local_soundfont,
+            delete_soundfont
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -361,6 +361,14 @@ export function SettingsModal({
                   {settings.tabsFolder ?? 'Auto (project tabs/ or AppData)'}
                 </span>
               </div>
+              <div className="tools-status-row">
+                <span className="tools-key">Tab Guitar SoundFont</span>
+                <span className="tools-val mono-num">
+                  {settings.tabSoundfont && settings.tabSoundfont !== 'synth'
+                    ? settings.tabSoundfont
+                    : 'Built-in Karplus-Strong Synth (configure in Tab Studio Mixer)'}
+                </span>
+              </div>
             </div>
 
             <div className="settings-btn-row">

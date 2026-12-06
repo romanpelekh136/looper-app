@@ -5,10 +5,18 @@ import {
   Info,
   RefreshCw,
 } from 'lucide-react';
-import { getAudioOverview, renderPracticeAudio } from '../../lib/api';
+import {
+  downloadSoundfont,
+  getAudioOverview,
+  importLocalSoundfont,
+  listSoundfonts,
+  onSoundfontDownloadProgress,
+  pickSoundfontFile,
+  renderPracticeAudio,
+} from '../../lib/api';
 import { formatBarSelectionSummary } from '../../lib/tab/selection';
 import type { Song } from '../../types';
-import type { AudioOverviewData, AudioSourceKind } from '../../types/tab';
+import type { AudioOverviewData, AudioSourceKind, SoundFontListResponse } from '../../types/tab';
 import { BarStrip } from './components/BarStrip';
 import { HitCards } from './components/HitCards';
 import { MiniTab } from './components/MiniTab';
@@ -16,6 +24,7 @@ import { MiniWaveformStrip } from './components/MiniWaveformStrip';
 import { MixerPopover } from './components/MixerPopover';
 import { PracticeGroupsPanel } from './components/PracticeGroupsPanel';
 import { ReviewPanel } from './components/ReviewPanel';
+import { SoundFontControl } from './components/SoundFontControl';
 import { StringsView } from './components/StringsView';
 import { SyncWorkspace } from './components/SyncWorkspace';
 import { TabListPanel } from './components/TabListPanel';
@@ -36,11 +45,13 @@ export interface TabStudioProps {
   active: boolean;
   modalOpen?: boolean;
   tabsFolder?: string;
+  tabSoundfont?: string;
   librarySongs?: Song[];
   cachedVideoIds?: ReadonlySet<string>;
   looperCurrentTime?: number;
   looperYoutubeId?: string | null;
   onOpenSettings: () => void;
+  onTabSoundfontChange?: (fileName: string | undefined) => void;
   onStatusChange?: (status: TabStudioStatusSummary) => void;
 }
 
@@ -76,11 +87,13 @@ export function TabStudio({
   active,
   modalOpen = false,
   tabsFolder,
+  tabSoundfont,
   librarySongs = [],
   cachedVideoIds = EMPTY_CACHED_SET,
   looperCurrentTime = 0,
   looperYoutubeId = null,
   onOpenSettings,
+  onTabSoundfontChange,
   onStatusChange,
 }: TabStudioProps) {
   const [studioMode, setStudioMode] = useState<TabStudioMode>('practice');
@@ -92,6 +105,10 @@ export function TabStudio({
   const [overview, setOverview] = useState<AudioOverviewData | null>(null);
   const [isLoadingOverview, setIsLoadingOverview] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [soundfontList, setSoundfontList] = useState<SoundFontListResponse | null>(null);
+  const [isDownloadingSf2, setIsDownloadingSf2] = useState(false);
+  const [sf2DownloadPct, setSf2DownloadPct] = useState<number | null>(null);
+  const [sf2ActionError, setSf2ActionError] = useState<string | null>(null);
 
   const {
     tabsDir,
@@ -166,12 +183,16 @@ export function TabStudio({
     isRenderingTrack,
     trackStatusText,
     trackError,
+    soundfontStatus,
+    soundfontLabel,
+    soundfontError,
     togglePlay,
     startRawPreview,
     stopRawPreview,
     auditionEvent,
     setSpeed,
     updateMixer,
+    setSoundFontSource,
   } = useTabPlayer({
     inTauri,
     active,
@@ -183,6 +204,109 @@ export function TabStudio({
     onPatchStudioState: patchStudioState,
     onPlayheadTick: handlePlayheadTick,
   });
+
+  // Scan installed SoundFonts on mount / refresh
+  const refreshSoundfonts = useCallback(async () => {
+    if (!inTauri) return;
+    try {
+      const list = await listSoundfonts();
+      setSoundfontList(list);
+    } catch {
+      // Non-fatal; fallback synth remains active
+    }
+  }, [inTauri]);
+
+  useEffect(() => {
+    if (!inTauri) return;
+    void refreshSoundfonts();
+    let unlisten: (() => void) | undefined;
+    void onSoundfontDownloadProgress((prog) => {
+      setSf2DownloadPct(prog.percent ?? null);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [inTauri, refreshSoundfonts]);
+
+  // Keep engine SoundFont synchronized with settings + installed list
+  useEffect(() => {
+    if (!inTauri || !soundfontList) return;
+    if (tabSoundfont === 'synth') {
+      void setSoundFontSource(null);
+      return;
+    }
+    const targetEntry = tabSoundfont
+      ? soundfontList.installed.find((e) => e.fileName === tabSoundfont)
+      : soundfontList.installed[0];
+
+    if (targetEntry) {
+      if (!tabSoundfont && onTabSoundfontChange) {
+        onTabSoundfontChange(targetEntry.fileName);
+      }
+      void setSoundFontSource(targetEntry);
+    } else {
+      void setSoundFontSource(null);
+    }
+  }, [inTauri, soundfontList, tabSoundfont, setSoundFontSource, onTabSoundfontChange]);
+
+  const handleSelectSoundfont = useCallback(
+    (value: string) => {
+      setSf2ActionError(null);
+      if (value === 'synth') {
+        onTabSoundfontChange?.('synth');
+      } else {
+        onTabSoundfontChange?.(value);
+      }
+    },
+    [onTabSoundfontChange],
+  );
+
+  const handleDownloadPresetSf2 = useCallback(
+    async (presetId: string) => {
+      if (!inTauri || isDownloadingSf2) return;
+      setIsDownloadingSf2(true);
+      setSf2DownloadPct(0);
+      setSf2ActionError(null);
+      try {
+        const entry = await downloadSoundfont(presetId);
+        await refreshSoundfonts();
+        onTabSoundfontChange?.(entry.fileName);
+      } catch (err) {
+        setSf2ActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIsDownloadingSf2(false);
+        setSf2DownloadPct(null);
+      }
+    },
+    [inTauri, isDownloadingSf2, refreshSoundfonts, onTabSoundfontChange],
+  );
+
+  const handleImportLocalSf2 = useCallback(async () => {
+    if (!inTauri || isDownloadingSf2) return;
+    setSf2ActionError(null);
+    const chosen = await pickSoundfontFile();
+    if (!chosen) return;
+    try {
+      const entry = await importLocalSoundfont(chosen);
+      await refreshSoundfonts();
+      onTabSoundfontChange?.(entry.fileName);
+    } catch (err) {
+      setSf2ActionError(err instanceof Error ? err.message : String(err));
+    }
+  }, [inTauri, isDownloadingSf2, refreshSoundfonts, onTabSoundfontChange]);
+
+  const selectedSf2Value = useMemo(() => {
+    if (tabSoundfont === 'synth') return 'synth';
+    if (
+      tabSoundfont &&
+      soundfontList?.installed.some((e) => e.fileName === tabSoundfont)
+    ) {
+      return tabSoundfont;
+    }
+    return 'synth';
+  }, [tabSoundfont, soundfontList]);
 
   // Load audio overview waveform whenever audioSource changes
   const audioSourceKey = audioSource
@@ -424,6 +548,21 @@ export function TabStudio({
                   onMixerChange={updateMixer}
                   onChangeShapeAlternative={(shapeName, nextAlt) =>
                     void setShapeAlternative(shapeName, nextAlt)
+                  }
+                  soundfontSection={
+                    <SoundFontControl
+                      inTauri={inTauri}
+                      soundfontList={soundfontList}
+                      selectedValue={selectedSf2Value}
+                      soundfontStatus={soundfontStatus}
+                      soundfontLabel={soundfontLabel}
+                      soundfontError={sf2ActionError ?? soundfontError}
+                      downloadProgressPct={sf2DownloadPct}
+                      isDownloading={isDownloadingSf2}
+                      onSelectSoundfont={handleSelectSoundfont}
+                      onDownloadPreset={(id) => void handleDownloadPresetSf2(id)}
+                      onImportLocal={() => void handleImportLocalSf2()}
+                    />
                   }
                 />
               }

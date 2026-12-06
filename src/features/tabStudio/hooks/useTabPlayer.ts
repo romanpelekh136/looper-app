@@ -31,6 +31,8 @@ export interface UseTabPlayerOptions {
   onPlayheadTick: (barNumber: number, eventIndex: number, beatIndex: number) => void;
 }
 
+export type SoundFontLoadStatus = 'synth' | 'loading' | 'ready' | 'error';
+
 export interface UseTabPlayerResult {
   isPlaying: boolean;
   isRawPreviewPlaying: boolean;
@@ -43,6 +45,9 @@ export interface UseTabPlayerResult {
   isRenderingTrack: boolean;
   trackStatusText: string | null;
   trackError: string | null;
+  soundfontStatus: SoundFontLoadStatus;
+  soundfontLabel: string | null;
+  soundfontError: string | null;
   play: () => Promise<void>;
   stop: () => void;
   togglePlay: () => void;
@@ -51,6 +56,7 @@ export interface UseTabPlayerResult {
   auditionEvent: (bar: NormalizedTabBar, eventIndex: number) => void;
   setSpeed: (nextSpeed: number) => void;
   updateMixer: (patch: Partial<StudioMixerState>) => void;
+  setSoundFontSource: (entry: { fileName: string; streamUrl: string } | null) => Promise<void>;
 }
 
 const DEFAULT_MIXER: StudioMixerState = {
@@ -87,6 +93,10 @@ export function useTabPlayer({
   const [isRenderingTrack, setIsRenderingTrack] = useState(false);
   const [trackStatusText, setTrackStatusText] = useState<string | null>(null);
   const [trackError, setTrackError] = useState<string | null>(null);
+  const [soundfontStatus, setSoundfontStatus] = useState<SoundFontLoadStatus>('synth');
+  const [soundfontLabel, setSoundfontLabel] = useState<string | null>(null);
+  const [soundfontError, setSoundfontError] = useState<string | null>(null);
+  const sf2LoadSeqRef = useRef(0);
 
   isPlayingRef.current = isPlaying;
 
@@ -387,6 +397,39 @@ export function useTabPlayer({
     [audioSource, onPatchStudioState],
   );
 
+  const setSoundFontSource = useCallback(
+    async (entry: { fileName: string; streamUrl: string } | null) => {
+      const seq = ++sf2LoadSeqRef.current;
+      const engine = getEngine();
+      setSoundfontError(null);
+
+      if (!entry) {
+        engine.clearSoundFont();
+        setSoundfontStatus('synth');
+        setSoundfontLabel(null);
+        return;
+      }
+
+      setSoundfontStatus('loading');
+      setSoundfontLabel(entry.fileName);
+      try {
+        const parsedName = await engine.loadSoundFontFromUrl(
+          entry.streamUrl,
+          entry.fileName,
+        );
+        if (seq !== sf2LoadSeqRef.current) return;
+        setSoundfontStatus('ready');
+        setSoundfontLabel(parsedName);
+      } catch (err) {
+        if (seq !== sf2LoadSeqRef.current) return;
+        engine.clearSoundFont();
+        setSoundfontStatus('error');
+        setSoundfontError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [getEngine],
+  );
+
   return {
     isPlaying,
     isRawPreviewPlaying,
@@ -399,6 +442,9 @@ export function useTabPlayer({
     isRenderingTrack,
     trackStatusText,
     trackError,
+    soundfontStatus,
+    soundfontLabel,
+    soundfontError,
     play,
     stop,
     togglePlay,
@@ -407,5 +453,6 @@ export function useTabPlayer({
     auditionEvent,
     setSpeed,
     updateMixer,
+    setSoundFontSource,
   };
 }

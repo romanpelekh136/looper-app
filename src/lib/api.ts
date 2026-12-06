@@ -20,6 +20,9 @@ import type {
   AudioOverviewData,
   AudioSourceKind,
   RenderPracticeAudioResult,
+  SoundFontDownloadProgress,
+  SoundFontEntry,
+  SoundFontListResponse,
   StudioState,
   TabProjectFileResponse,
   TabProjectListResponse,
@@ -217,4 +220,41 @@ export async function pickLocalAudioFile(): Promise<string | null> {
     return selected[0] ?? null;
   }
   return selected ?? null;
+}
+
+export async function listSoundfonts(): Promise<SoundFontListResponse> {
+  return invoke<SoundFontListResponse>('list_soundfonts');
+}
+
+export async function downloadSoundfont(presetId: string): Promise<SoundFontEntry> {
+  return invoke<SoundFontEntry>('download_soundfont', { presetId });
+}
+
+export async function importLocalSoundfont(sourcePath: string): Promise<SoundFontEntry> {
+  return invoke<SoundFontEntry>('import_local_soundfont', { sourcePath });
+}
+
+export async function deleteSoundfont(fileName: string): Promise<void> {
+  return invoke<void>('delete_soundfont', { fileName });
+}
+
+export async function pickSoundfontFile(): Promise<string | null> {
+  const selected = await open({
+    title: 'Select Guitar SoundFont (.sf2)',
+    directory: false,
+    multiple: false,
+    filters: [{ name: 'SoundFont 2', extensions: ['sf2', 'SF2'] }],
+  });
+  if (Array.isArray(selected)) {
+    return selected[0] ?? null;
+  }
+  return selected ?? null;
+}
+
+export async function onSoundfontDownloadProgress(
+  handler: (progress: SoundFontDownloadProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<SoundFontDownloadProgress>('soundfont-download-progress', (event) => {
+    handler(event.payload);
+  });
 }
