@@ -185,3 +185,24 @@ export function stringNoteToFreq(
   if (midi === null) return null;
   return midiToFreq(midi);
 }
+
+/**
+ * Resolves frequency in Hz taking natural harmonics into account:
+ * fret 12 = 2x open, fret 7 or 19 = 3x open, fret 5 or 24 = 4x open.
+ */
+export function resolveNoteFrequency(
+  tuning: readonly string[],
+  stringNumber: number,
+  fret: number,
+  capo = 0,
+  harmonic = false,
+): number | null {
+  if (harmonic) {
+    const openFreq = stringNoteToFreq(tuning, stringNumber, 0, capo);
+    if (openFreq === null) return null;
+    if (fret === 12) return openFreq * 2;
+    if (fret === 7 || fret === 19) return openFreq * 3;
+    if (fret === 5 || fret === 24) return openFreq * 4;
+  }
+  return stringNoteToFreq(tuning, stringNumber, fret, capo);
+}

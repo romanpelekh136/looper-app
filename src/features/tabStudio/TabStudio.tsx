@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -7,8 +7,10 @@ import {
   Info,
   Play,
   RefreshCw,
+  Square,
 } from 'lucide-react';
 import { formatBarSelectionSummary } from '../../lib/tab/selection';
+import { SPEED_PRESETS } from '../../lib/tab/timeline';
 import type { ChordShapeNote } from '../../types/tab';
 import { BarStrip } from './components/BarStrip';
 import { HitCards } from './components/HitCards';
@@ -17,6 +19,7 @@ import { PracticeGroupsPanel } from './components/PracticeGroupsPanel';
 import { ReviewPanel } from './components/ReviewPanel';
 import { StringsView } from './components/StringsView';
 import { TabListPanel } from './components/TabListPanel';
+import { useTabPlayer } from './hooks/useTabPlayer';
 import { useTabProject } from './hooks/useTabProject';
 import './tabStudio.css';
 
@@ -30,9 +33,32 @@ export interface TabStudioStatusSummary {
 export interface TabStudioProps {
   inTauri: boolean;
   active: boolean;
+  modalOpen?: boolean;
   tabsFolder?: string;
   onOpenSettings: () => void;
   onStatusChange?: (status: TabStudioStatusSummary) => void;
+}
+
+const TEXT_INPUT_TYPES = new Set([
+  'text',
+  'search',
+  'url',
+  'email',
+  'password',
+  'number',
+  'tel',
+]);
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+    return true;
+  }
+  if (target instanceof HTMLInputElement) {
+    return TEXT_INPUT_TYPES.has((target.type || 'text').toLowerCase());
+  }
+  return false;
 }
 
 function formatFretGrip(notes: readonly ChordShapeNote[]): string {
@@ -45,6 +71,7 @@ function formatFretGrip(notes: readonly ChordShapeNote[]): string {
 export function TabStudio({
   inTauri,
   active,
+  modalOpen = false,
   tabsFolder,
   onOpenSettings,
   onStatusChange,
@@ -71,6 +98,7 @@ export function TabStudio({
     focusBarAndEvent,
     stepActiveBar,
     setShapeAlternative,
+    patchStudioState,
     saveCustomGroup,
     deleteCustomGroup,
   } = useTabProject({
@@ -78,6 +106,47 @@ export function TabStudio({
     active,
     tabsFolderKey: tabsFolder ?? '',
   });
+
+  const handlePlayheadTick = useCallback(
+    (barNumber: number, eventIndex: number) => {
+      focusBarAndEvent(barNumber, eventIndex, false);
+    },
+    [focusBarAndEvent],
+  );
+
+  const {
+    isPlaying,
+    playBeatIndex,
+    speed,
+    mixer,
+    togglePlay,
+    auditionEvent,
+    setSpeed,
+    updateMixer,
+  } = useTabPlayer({
+    inTauri,
+    active,
+    project: normalizedProject,
+    studioState,
+    selectedBars,
+    audioSource: null,
+    onPatchStudioState: patchStudioState,
+    onPlayheadTick: handlePlayheadTick,
+  });
+
+  useEffect(() => {
+    if (!active || modalOpen || !normalizedProject) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) {
+        return;
+      }
+      e.preventDefault();
+      togglePlay();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, modalOpen, normalizedProject, togglePlay]);
 
   const availableBars = useMemo(
     () => normalizedProject?.bars.map((b) => b.number) ?? [],
@@ -301,15 +370,92 @@ export function TabStudio({
 
                 <button
                   type="button"
-                  className="studio-btn"
-                  disabled
-                  title="Audio playback engine will be added in Phase 4"
+                  className={`studio-btn ${isPlaying ? 'is-active' : 'is-primary'}`}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    togglePlay();
+                  }}
+                  title="Play or stop tab loop (Space)"
                 >
-                  <Play size={12} />
-                  <span>Play (Phase 4)</span>
+                  {isPlaying ? <Square size={12} /> : <Play size={12} />}
+                  <span>{isPlaying ? 'Stop' : 'Play'}</span>
                 </button>
               </div>
             </header>
+
+            <section className="tab-panel tab-transport-bar" aria-label="Playback transport">
+              <div className="tab-transport-group">
+                <span className="tab-transport-label">Speed</span>
+                <div className="tab-speed-presets" role="group" aria-label="Speed presets">
+                  {SPEED_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`micro-btn ${Math.abs(speed - preset) < 0.01 ? 'is-active' : ''}`}
+                      onClick={() => setSpeed(preset)}
+                    >
+                      {Math.round(preset * 100)}%
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="range"
+                  min={40}
+                  max={100}
+                  step={5}
+                  value={Math.round(speed * 100)}
+                  onChange={(e) => setSpeed(Number(e.target.value) / 100)}
+                  className="tab-slider"
+                  aria-label="Playback speed"
+                />
+                <span className="tab-slider-val mono-num">
+                  {Math.round(speed * 100)}%
+                </span>
+              </div>
+
+              <div className="tab-transport-group">
+                <button
+                  type="button"
+                  className="micro-btn"
+                  onClick={() =>
+                    updateMixer({
+                      tone: mixer.tone === 'crunch' ? 'clean' : 'crunch',
+                    })
+                  }
+                  title="Switch electric guitar amp tone"
+                >
+                  Tone: {mixer.tone === 'crunch' ? 'Crunch' : 'Clean'}
+                </button>
+
+                <label className="tab-check-label">
+                  <input
+                    type="checkbox"
+                    checked={mixer.backingEnabled}
+                    onChange={(e) =>
+                      updateMixer({ backingEnabled: e.target.checked })
+                    }
+                  />
+                  <span>Synth Bass &amp; Drums</span>
+                </label>
+
+                <label className="tab-vol-label">
+                  <span>Guitar</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(mixer.guitarVolume * 100)}
+                    onChange={(e) =>
+                      updateMixer({ guitarVolume: Number(e.target.value) / 100 })
+                    }
+                    className="tab-slider tab-vol-slider"
+                  />
+                  <span className="tab-slider-val mono-num">
+                    {Math.round(mixer.guitarVolume * 100)}%
+                  </span>
+                </label>
+              </div>
+            </section>
 
             <BarStrip
               bars={normalizedProject.bars}
@@ -327,14 +473,21 @@ export function TabStudio({
               selectedBars={selectedBars}
               activeBarNumber={activeBar.number}
               activeEventIndex={activeEventIndex}
-              onSelectEvent={(barNum, evIdx) =>
-                focusBarAndEvent(barNum, evIdx, false)
-              }
+              onSelectEvent={(barNum, evIdx) => {
+                focusBarAndEvent(barNum, evIdx, false);
+                const targetBar = normalizedProject.bars.find(
+                  (b) => b.number === barNum,
+                );
+                if (targetBar && !isPlaying) {
+                  auditionEvent(targetBar, evIdx);
+                }
+              }}
             />
 
             <StringsView
               bar={activeBar}
               activeEventIndex={activeEventIndex}
+              playingBeatIndex={isPlaying ? playBeatIndex : null}
               tuning={normalizedProject.tuning}
               shapes={normalizedProject.shapes}
               shapeAlternatives={studioState?.shapeAlternatives}
@@ -343,9 +496,12 @@ export function TabStudio({
             <HitCards
               bar={activeBar}
               activeEventIndex={activeEventIndex}
-              onSelectEvent={(evIdx) =>
-                focusBarAndEvent(activeBar.number, evIdx, false)
-              }
+              onSelectEvent={(evIdx) => {
+                focusBarAndEvent(activeBar.number, evIdx, false);
+                if (!isPlaying) {
+                  auditionEvent(activeBar, evIdx);
+                }
+              }}
             />
 
             {activeAnnotations.length > 0 && (

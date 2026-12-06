@@ -303,6 +303,61 @@
   color: #000000;
 }
 
+/* Transport & Overlay Controls */
+.tab-transport-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tab-transport-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-transport-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #303030;
+}
+
+.tab-speed-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tab-slider {
+  width: 92px;
+  accent-color: #0a246a;
+  cursor: pointer;
+}
+
+.tab-vol-slider {
+  width: 74px;
+}
+
+.tab-slider-val {
+  min-width: 34px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #000000;
+}
+
+.tab-check-label,
+.tab-vol-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #202020;
+  cursor: pointer;
+}
+
 /* Bar Strip */
 .bar-strip-panel {
   display: flex;

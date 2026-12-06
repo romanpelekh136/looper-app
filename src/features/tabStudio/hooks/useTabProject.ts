@@ -51,6 +51,7 @@ export interface UseTabProjectResult {
   focusBarAndEvent: (barNumber: number, eventIndex?: number, ensureInCycle?: boolean) => void;
   stepActiveBar: (delta: -1 | 1) => void;
   setShapeAlternative: (shapeName: string, altIndex: number) => Promise<void>;
+  patchStudioState: (patch: Partial<StudioState>, immediate?: boolean) => void;
   saveCustomGroup: (name: string, bars: number[]) => Promise<void>;
   deleteCustomGroup: (groupId: string) => Promise<void>;
 }
@@ -438,6 +439,35 @@ export function useTabProject({
     [studioState, persistStudioState],
   );
 
+  const patchStudioState = useCallback(
+    (patch: Partial<StudioState>, immediate = false) => {
+      setStudioState((prev) => {
+        if (!prev) return prev;
+        const next: StudioState = {
+          ...prev,
+          ...patch,
+          tabId: prev.tabId,
+        };
+        if (inTauri) {
+          if (persistTimerRef.current !== null) {
+            window.clearTimeout(persistTimerRef.current);
+            persistTimerRef.current = null;
+          }
+          if (immediate) {
+            void persistStudioState(next);
+          } else {
+            persistTimerRef.current = window.setTimeout(() => {
+              persistTimerRef.current = null;
+              void persistStudioState(next);
+            }, 300);
+          }
+        }
+        return next;
+      });
+    },
+    [inTauri, persistStudioState],
+  );
+
   const saveCustomGroup = useCallback(
     async (name: string, bars: number[]) => {
       if (!studioState) return;
@@ -504,6 +534,7 @@ export function useTabProject({
     focusBarAndEvent,
     stepActiveBar,
     setShapeAlternative,
+    patchStudioState,
     saveCustomGroup,
     deleteCustomGroup,
   };

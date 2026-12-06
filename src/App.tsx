@@ -861,6 +861,7 @@ export function App() {
       <TabStudio
         inTauri={inTauri}
         active={activeTab === 'tabStudio'}
+        modalOpen={settingsOpen || deleteTarget !== null}
         tabsFolder={settings.tabsFolder}
         onOpenSettings={() => openSettings(null)}
         onStatusChange={setTabStatus}

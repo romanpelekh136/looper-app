@@ -8,6 +8,7 @@ import type {
 export interface StringsViewProps {
   bar: NormalizedTabBar;
   activeEventIndex: number;
+  playingBeatIndex?: number | null;
   tuning: string[];
   shapes: Record<string, ChordShape>;
   shapeAlternatives?: Record<string, number>;
@@ -44,6 +45,7 @@ function formatFretValue(note: TabNote): string {
 export function StringsView({
   bar,
   activeEventIndex,
+  playingBeatIndex = null,
   tuning,
 }: StringsViewProps) {
   const ev = bar.events[activeEventIndex] ?? bar.events[0];
@@ -56,7 +58,8 @@ export function StringsView({
 
   const beatsCount = Math.max(1, bar.timeSignature[0]);
   const beatIndices = Array.from({ length: beatsCount }, (_, idx) => idx);
-  const activeBeatIndex = ev ? ev.beatIndex : -1;
+  const activeBeatIndex =
+    playingBeatIndex !== null ? playingBeatIndex : ev ? ev.beatIndex : -1;
   const stringCount = tuning.length;
   const stringNumbers = Array.from({ length: stringCount }, (_, idx) => idx + 1);
   const techniques = collectEventTechniqueBadges(ev);

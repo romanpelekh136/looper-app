@@ -168,6 +168,8 @@ export interface StudioState {
   schemaVersion: 1;
   tabId: string;
   audioYoutubeId?: string;
+  audioLocalPath?: string;
+  bpmOverride?: number;
   syncPoints: StudioSyncPoint[];
   customGroups: StudioCustomGroup[];
   selectedBars?: number[];
@@ -175,6 +177,19 @@ export interface StudioState {
   mixer?: StudioMixerState;
   shapeAlternatives?: Record<string, number>;
   updatedAt?: string;
+}
+
+export type AudioSourceKind =
+  | { kind: 'youtube'; videoId: string }
+  | { kind: 'localFile'; path: string };
+
+export interface RenderPracticeAudioResult {
+  streamUrl: string;
+  regionStartSec: number;
+  regionEndSec: number;
+  speed: number;
+  cached: boolean;
+  usedFilter: string;
 }
 
 export interface NormalizedTabEvent {

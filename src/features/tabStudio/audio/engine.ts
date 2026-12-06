@@ -1,0 +1,422 @@
+import { resolveNoteFrequency } from '../../../lib/tab/ticks';
+import {
+  locateCyclePosition,
+  resolveRootBassFreq,
+  type CyclePlayheadPosition,
+  type CycleTimeline,
+  type ScheduledCycleBar,
+  type ScheduledCycleEvent,
+} from '../../../lib/tab/timeline';
+import type {
+  NormalizedTabBar,
+  NormalizedTabProject,
+  StudioMixerState,
+  TabNote,
+} from '../../../types/tab';
+import { GuitarAmpChain } from './ampChain';
+import { createKarplusStrongNode, type KsWorkletMessage } from './ks-worklet';
+
+export interface BackingBufferInfo {
+  buffer: AudioBuffer;
+  regionStartSec: number;
+  speed: number;
+}
+
+const LOOKAHEAD_SEC = 0.14;
+const SCHEDULER_INTERVAL_MS = 25;
+const STRUM_SPREAD_SEC = 0.009;
+
+function slideSemitonesFor(slide: TabNote['slide']): number {
+  if (!slide) return 0;
+  if (slide === 'out-down' || slide === 'down') return -2.5;
+  if (slide === 'out-up' || slide === 'up') return 2.5;
+  return 0;
+}
+
+export class TabAudioEngine {
+  private ctx: AudioContext | null = null;
+  private amp: GuitarAmpChain | null = null;
+  private ksNode: AudioWorkletNode | null = null;
+  private initPromise: Promise<void> | null = null;
+
+  private isPlaying = false;
+  private schedulerId: number | null = null;
+  private rafId: number | null = null;
+
+  private originAudioTime = 0;
+  private lastScheduledAbsTime = 0;
+  private activeTimeline: CycleTimeline | null = null;
+  private activeProject: NormalizedTabProject | null = null;
+  private activeBacking: BackingBufferInfo | null = null;
+  private activeMixer: StudioMixerState = {
+    trackVolume: 0.75,
+    guitarVolume: 0.9,
+    backingEnabled: true,
+    stereoSplit: true,
+    tone: 'crunch',
+  };
+
+  private scheduledCycles = new Set<number>();
+  private activeTrackNodes: Array<{ src: AudioBufferSourceNode; gain: GainNode }> = [];
+  private onTickCallback: ((pos: CyclePlayheadPosition) => void) | null = null;
+
+  async ensureReady(): Promise<AudioContext> {
+    if (!this.ctx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      this.ctx = new Ctx();
+      this.amp = new GuitarAmpChain(this.ctx);
+      this.amp.setMixer(this.activeMixer, Boolean(this.activeBacking));
+    }
+
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+
+    if (!this.initPromise && this.ctx && this.amp) {
+      const ctxRef = this.ctx;
+      const ampRef = this.amp;
+      this.initPromise = createKarplusStrongNode(ctxRef).then((node) => {
+        if (node) {
+          node.connect(ampRef.guitarInputBus);
+          this.ksNode = node;
+        }
+      });
+    }
+
+    if (this.initPromise) {
+      await this.initPromise;
+    }
+
+    return this.ctx;
+  }
+
+  setMixer(mixer: StudioMixerState, hasTrack: boolean): void {
+    this.activeMixer = { ...mixer };
+    if (this.amp) {
+      this.amp.setMixer(this.activeMixer, hasTrack);
+    }
+  }
+
+  async decodeAudioFromUrl(url: string): Promise<AudioBuffer> {
+    const ctx = await this.ensureReady();
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch rendered audio (${res.status})`);
+    }
+    const buf = await res.arrayBuffer();
+    return ctx.decodeAudioData(buf);
+  }
+
+  private postKs(msg: KsWorkletMessage): void {
+    this.ksNode?.port.postMessage(msg);
+  }
+
+  private scheduleNotePluck(
+    note: TabNote,
+    project: NormalizedTabProject,
+    startTimeSec: number,
+    sustainSec: number,
+  ): void {
+    if (!this.ctx || !this.amp) return;
+    if (note.tie) return;
+
+    const freq = resolveNoteFrequency(
+      project.tuning,
+      note.s,
+      note.f,
+      project.capo,
+      Boolean(note.harmonic),
+    );
+    if (freq === null) return;
+
+    const ringDur = Math.max(0.14, sustainSec * 1.05);
+    if (this.ksNode) {
+      const startSample = Math.max(
+        this.ctx.currentTime * this.ctx.sampleRate,
+        startTimeSec * this.ctx.sampleRate,
+      );
+      this.postKs({
+        type: 'pluck',
+        startSample: Math.round(startSample),
+        freq,
+        durationSec: ringDur,
+        velocity: note.ghost ? 0.45 : note.accent ? 1.12 : 0.85,
+        palmMute: note.palmMute,
+        dead: note.dead,
+        harmonic: note.harmonic,
+        letRing: note.letRing,
+        accent: note.accent,
+        bendSemitones: note.bend?.semitones ?? 0,
+        bendRelease: note.bend?.release ?? false,
+        vibrato: note.vibrato,
+        slideSemitones: slideSemitonesFor(note.slide),
+      });
+    } else {
+      this.amp.scheduleFallbackPluck(
+        freq,
+        startTimeSec,
+        ringDur,
+        note.bend?.semitones ?? 0,
+        Boolean(note.vibrato),
+      );
+    }
+  }
+
+  private scheduleGuitarEvent(
+    evWrapper: ScheduledCycleEvent,
+    project: NormalizedTabProject,
+    eventAudioTime: number,
+  ): void {
+    const ev = evWrapper.event;
+    if (ev.isRest || ev.isPureTieContinuation || ev.notes.length === 0) return;
+
+    const orderedNotes =
+      ev.stroke === 'up'
+        ? [...ev.notes].sort((a, b) => a.s - b.s)
+        : [...ev.notes].sort((a, b) => b.s - a.s);
+
+    orderedNotes.forEach((note, idx) => {
+      const pluckTime = eventAudioTime + idx * STRUM_SPREAD_SEC;
+      this.scheduleNotePluck(note, project, pluckTime, evWrapper.sustainRealSec);
+    });
+  }
+
+  private scheduleBackingForBar(
+    sBar: ScheduledCycleBar,
+    project: NormalizedTabProject,
+    barAudioStart: number,
+  ): void {
+    if (!this.amp || !this.activeMixer.backingEnabled) return;
+
+    const bassFreq = resolveRootBassFreq(sBar.bar, project.tuning, project.capo);
+    const beatsCount = Math.max(1, sBar.bar.timeSignature[0]);
+    const beatDur = sBar.cycleDurationRealSec / beatsCount;
+
+    for (let i = 0; i < beatsCount * 2; i++) {
+      this.amp.scheduleBass(
+        bassFreq,
+        barAudioStart + i * 0.5 * beatDur,
+        0.44 * beatDur,
+      );
+    }
+
+    for (let b = 0; b < beatsCount; b++) {
+      const t = barAudioStart + b * beatDur;
+      if (b % 2 === 0) {
+        this.amp.scheduleKick(t);
+      } else {
+        this.amp.scheduleSnare(t);
+      }
+    }
+  }
+
+  private scheduleTrackForCycle(
+    timeline: CycleTimeline,
+    cycleStartAudioTime: number,
+    backing: BackingBufferInfo,
+  ): void {
+    if (!this.ctx || !this.amp) return;
+
+    for (const run of timeline.trackRuns) {
+      const runStartAudio = cycleStartAudioTime + run.cycleStartRealSec;
+      const offsetInRenderedSec =
+        (run.trackStartSec - backing.regionStartSec) / backing.speed;
+
+      if (offsetInRenderedSec < 0 || offsetInRenderedSec >= backing.buffer.duration) {
+        continue;
+      }
+
+      const maxPlayable = backing.buffer.duration - offsetInRenderedSec;
+      const playDur = Math.min(run.realDurationSec, maxPlayable);
+      if (playDur <= 0.02) continue;
+
+      const src = this.ctx.createBufferSource();
+      src.buffer = backing.buffer;
+      const fadeGain = this.ctx.createGain();
+      const fadeSec = Math.min(0.006, playDur * 0.15);
+
+      fadeGain.gain.setValueAtTime(0.0001, runStartAudio);
+      fadeGain.gain.linearRampToValueAtTime(1, runStartAudio + fadeSec);
+      fadeGain.gain.setValueAtTime(1, runStartAudio + playDur - fadeSec);
+      fadeGain.gain.linearRampToValueAtTime(0.0001, runStartAudio + playDur);
+
+      src.connect(fadeGain);
+      fadeGain.connect(this.amp.trackGainNode);
+      src.start(runStartAudio, offsetInRenderedSec, playDur);
+
+      const entry = { src, gain: fadeGain };
+      this.activeTrackNodes.push(entry);
+      src.onended = () => {
+        const idx = this.activeTrackNodes.indexOf(entry);
+        if (idx >= 0) this.activeTrackNodes.splice(idx, 1);
+        try {
+          src.disconnect();
+          fadeGain.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+    }
+  }
+
+  private pumpScheduler = (): void => {
+    if (!this.isPlaying || !this.ctx || !this.activeTimeline || !this.activeProject) {
+      return;
+    }
+
+    const timeline = this.activeTimeline;
+    const project = this.activeProject;
+    if (timeline.totalRealSec <= 0) return;
+
+    const now = this.ctx.currentTime;
+    const horizon = now + LOOKAHEAD_SEC;
+
+    const minCycleIdx = Math.max(
+      0,
+      Math.floor((this.lastScheduledAbsTime - this.originAudioTime) / timeline.totalRealSec),
+    );
+    const maxCycleIdx = Math.max(
+      0,
+      Math.floor((horizon - this.originAudioTime) / timeline.totalRealSec),
+    );
+
+    for (let cIdx = minCycleIdx; cIdx <= maxCycleIdx; cIdx++) {
+      const cycleStartAudio = this.originAudioTime + cIdx * timeline.totalRealSec;
+
+      if (!this.scheduledCycles.has(cIdx)) {
+        this.scheduledCycles.add(cIdx);
+        if (this.activeBacking) {
+          this.scheduleTrackForCycle(timeline, cycleStartAudio, this.activeBacking);
+        }
+        for (const sBar of timeline.bars) {
+          this.scheduleBackingForBar(
+            sBar,
+            project,
+            cycleStartAudio + sBar.cycleStartRealSec,
+          );
+        }
+      }
+
+      for (const evWrapper of timeline.allEvents) {
+        const evAudio = cycleStartAudio + evWrapper.cycleStartRealSec;
+        if (evAudio > this.lastScheduledAbsTime && evAudio <= horizon) {
+          this.scheduleGuitarEvent(evWrapper, project, evAudio);
+        }
+      }
+    }
+
+    this.lastScheduledAbsTime = Math.max(this.lastScheduledAbsTime, horizon);
+  };
+
+  private stopActiveTrackNodes(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const nodes = [...this.activeTrackNodes];
+    this.activeTrackNodes = [];
+
+    for (const { src, gain } of nodes) {
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(gain.gain.value, now);
+        gain.gain.linearRampToValueAtTime(0.0001, now + 0.015);
+        src.stop(now + 0.02);
+      } catch {
+        // ignore already stopped
+      }
+    }
+  }
+
+  async start(
+    timeline: CycleTimeline,
+    project: NormalizedTabProject,
+    backing: BackingBufferInfo | null,
+    onTick: (pos: CyclePlayheadPosition) => void,
+  ): Promise<void> {
+    this.stop();
+    const ctx = await this.ensureReady();
+
+    this.activeTimeline = timeline;
+    this.activeProject = project;
+    this.activeBacking = backing;
+    this.onTickCallback = onTick;
+    this.amp?.setMixer(this.activeMixer, Boolean(backing));
+
+    this.originAudioTime = ctx.currentTime + 0.05;
+    this.lastScheduledAbsTime = this.originAudioTime - 1e-6;
+    this.scheduledCycles.clear();
+    this.isPlaying = true;
+
+    this.pumpScheduler();
+    this.schedulerId = window.setInterval(
+      this.pumpScheduler,
+      SCHEDULER_INTERVAL_MS,
+    );
+
+    const tickUi = () => {
+      if (!this.isPlaying || !this.ctx || !this.activeTimeline) return;
+      const elapsed = Math.max(0, this.ctx.currentTime - this.originAudioTime);
+      const pos = locateCyclePosition(this.activeTimeline, elapsed);
+      if (pos && this.onTickCallback) {
+        this.onTickCallback(pos);
+      }
+      this.rafId = window.requestAnimationFrame(tickUi);
+    };
+    this.rafId = window.requestAnimationFrame(tickUi);
+  }
+
+  stop(): void {
+    this.isPlaying = false;
+    if (this.schedulerId !== null) {
+      window.clearInterval(this.schedulerId);
+      this.schedulerId = null;
+    }
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.scheduledCycles.clear();
+    this.postKs({ type: 'stopAll' });
+    this.stopActiveTrackNodes();
+  }
+
+  async auditionEvent(
+    bar: NormalizedTabBar,
+    eventIndex: number,
+    project: NormalizedTabProject,
+    speed: number,
+  ): Promise<void> {
+    const ev = bar.events[eventIndex];
+    if (!ev || ev.isRest || ev.notes.length === 0) return;
+
+    const ctx = await this.ensureReady();
+    this.amp?.setMixer(this.activeMixer, Boolean(this.activeBacking));
+
+    const barSec = (bar.durationTicks / 960) * (60 / bar.tempo) / Math.max(0.4, speed);
+    const sustainSec = Math.max(0.28, (ev.sustainTicks / bar.durationTicks) * barSec);
+    const now = ctx.currentTime + 0.01;
+
+    const orderedNotes =
+      ev.stroke === 'up'
+        ? [...ev.notes].sort((a, b) => a.s - b.s)
+        : [...ev.notes].sort((a, b) => b.s - a.s);
+
+    orderedNotes.forEach((note, idx) => {
+      this.scheduleNotePluck(note, project, now + idx * STRUM_SPREAD_SEC, sustainSec);
+    });
+  }
+
+  dispose(): void {
+    this.stop();
+    this.amp?.dispose();
+    if (this.ctx) {
+      void this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
+    this.amp = null;
+    this.ksNode = null;
+    this.initPromise = null;
+  }
+}
