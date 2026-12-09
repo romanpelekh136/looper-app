@@ -11,6 +11,7 @@ export interface ShapeFingeringOption {
 export interface MixerPopoverProps {
   mixer: StudioMixerState;
   hasTrack: boolean;
+  soundEngineTag?: string;
   shapeEntries: Array<[string, ChordShape]>;
   shapeAlternatives?: Record<string, number>;
   onMixerChange: (patch: Partial<StudioMixerState>) => void;
@@ -28,6 +29,7 @@ function formatFretGrip(notes: ReadonlyArray<{ s: number; f: number }>): string 
 export function MixerPopover({
   mixer,
   hasTrack,
+  soundEngineTag,
   shapeEntries,
   shapeAlternatives,
   onMixerChange,
@@ -73,6 +75,9 @@ export function MixerPopover({
       >
         <SlidersHorizontal size={12} />
         <span>Sound &amp; Mixer</span>
+        {soundEngineTag && (
+          <span className="tab-mixer-engine-tag mono-num">{soundEngineTag}</span>
+        )}
         {hasTrack && <span className="tab-mixer-dot" aria-hidden="true" />}
       </button>
 

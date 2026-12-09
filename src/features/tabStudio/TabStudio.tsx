@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Download,
-  FileMusic,
   Info,
   RefreshCw,
+  SkipBack,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -16,9 +20,17 @@ import {
   pickSoundfontFile,
   renderPracticeAudio,
 } from '../../lib/api';
+import { DEMO_TAB_PROJECT } from '../../lib/tab/demoTab';
+import { computeFretboardMaxFret } from '../../lib/tab/fretboard';
 import { formatBarSelectionSummary } from '../../lib/tab/selection';
 import type { Song } from '../../types';
-import type { AudioOverviewData, AudioSourceKind, SoundFontListResponse } from '../../types/tab';
+import type {
+  AudioOverviewData,
+  AudioSourceKind,
+  SoundFontListResponse,
+  TabFileSummary,
+} from '../../types/tab';
+import { AddTabModal, type AddTabModalTab } from './components/AddTabModal';
 import { BarStrip } from './components/BarStrip';
 import { HitCards } from './components/HitCards';
 import { MiniTab } from './components/MiniTab';
@@ -29,6 +41,7 @@ import { ReviewPanel } from './components/ReviewPanel';
 import { SoundFontControl } from './components/SoundFontControl';
 import { StringsView } from './components/StringsView';
 import { SyncWorkspace } from './components/SyncWorkspace';
+import { TabLibraryHub } from './components/TabLibraryHub';
 import { TabListPanel } from './components/TabListPanel';
 import { TabTransportBar, type TabStudioMode } from './components/TabTransportBar';
 import { useTabPlayer } from './hooks/useTabPlayer';
@@ -100,10 +113,14 @@ export function TabStudio({
 }: TabStudioProps) {
   const [studioMode, setStudioMode] = useState<TabStudioMode>('practice');
   const [practiceView, setPracticeView] = useState<PracticeViewMode>('cards');
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [leftAutoCollapsed, setLeftAutoCollapsed] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(true);
   const [rightTab, setRightTab] = useState<RightPaneTab>('groups');
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [addModalTab, setAddModalTab] = useState<AddTabModalTab>('gp');
+  const [deleteTabTarget, setDeleteTabTarget] = useState<TabFileSummary | null>(null);
+  const [isDeletingTab, setIsDeletingTab] = useState(false);
+  const [isLoadingDemo, setIsLoadingDemo] = useState(false);
   const [overview, setOverview] = useState<AudioOverviewData | null>(null);
   const [isLoadingOverview, setIsLoadingOverview] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
@@ -113,6 +130,8 @@ export function TabStudio({
   const [sf2DownloadPct, setSf2DownloadPct] = useState<number | null>(null);
   const [sf2ActionError, setSf2ActionError] = useState<string | null>(null);
   const [sfBannerDismissed, setSfBannerDismissed] = useState(false);
+  const scrubberRef = useRef<HTMLDivElement | null>(null);
+  const isScrubbingRef = useRef(false);
 
   const {
     tabsDir,
@@ -130,6 +149,9 @@ export function TabStudio({
     activeEventIndex,
     activeBar,
     selectTabFile,
+    closeActiveTab,
+    saveAndOpenTab,
+    removeTabFile,
     refreshAll,
     setSelectedBars,
     toggleBarSelection,
@@ -143,14 +165,6 @@ export function TabStudio({
     active,
     tabsFolderKey: tabsFolder ?? '',
   });
-
-  // Auto-collapse left drawer once a single tab loads so the guitar workspace stays clean
-  useEffect(() => {
-    if (!leftAutoCollapsed && tabList.length === 1 && normalizedProject) {
-      setLeftOpen(false);
-      setLeftAutoCollapsed(true);
-    }
-  }, [leftAutoCollapsed, tabList.length, normalizedProject]);
 
   const audioSource = useMemo<AudioSourceKind | null>(() => {
     if (studioState?.audioLocalPath) {
@@ -180,9 +194,11 @@ export function TabStudio({
     isRawPreviewPlaying,
     rawPreviewTimeSec,
     playBeatIndex,
+    playheadCycleSec,
     playheadTrackTimeRef,
     speed,
     mixer,
+    timeline,
     isRenderingTrack,
     trackStatusText,
     trackError,
@@ -190,6 +206,9 @@ export function TabStudio({
     soundfontLabel,
     soundfontError,
     togglePlay,
+    stop,
+    seekToSec,
+    seekToBarEvent,
     startRawPreview,
     stopRawPreview,
     auditionEvent,
@@ -242,7 +261,13 @@ export function TabStudio({
     }
     const targetEntry = tabSoundfont
       ? soundfontList.installed.find((e) => e.fileName === tabSoundfont)
-      : soundfontList.installed[0];
+      : soundfontList.installed.find(
+          (e) => e.fileName === 'FreePats-Fender-DI-Full.sf2',
+        ) ??
+        soundfontList.installed.find(
+          (e) => e.fileName === 'FreePats-Fender-Clean-Full.sf2',
+        ) ??
+        soundfontList.installed[0];
 
     if (targetEntry) {
       if (!tabSoundfont && onTabSoundfontChange) {
@@ -352,18 +377,68 @@ export function TabStudio({
   }, [inTauri, audioSourceKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!active || modalOpen || !normalizedProject) return;
+    if (!active || modalOpen || addModalOpen || deleteTabTarget !== null || !normalizedProject) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat) return;
       if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) {
         return;
       }
-      e.preventDefault();
-      togglePlay();
+      if (e.code === 'Space') {
+        if (e.repeat) return;
+        e.preventDefault();
+        togglePlay();
+        return;
+      }
+      if (studioMode !== 'practice' || selectedBars.length === 0) return;
+
+      const curIdx = activeBarNumber !== null ? selectedBars.indexOf(activeBarNumber) : 0;
+      const safeIdx = curIdx >= 0 ? curIdx : 0;
+
+      if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        const prevBar = selectedBars[Math.max(0, safeIdx - 1)];
+        if (prevBar !== undefined) {
+          seekToBarEvent(prevBar, 0);
+        }
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        const nextBar = selectedBars[Math.min(selectedBars.length - 1, safeIdx + 1)];
+        if (nextBar !== undefined) {
+          seekToBarEvent(nextBar, 0);
+        }
+      } else if (e.code === 'Home') {
+        e.preventDefault();
+        seekToSec(0);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, modalOpen, normalizedProject, togglePlay]);
+  }, [
+    active,
+    modalOpen,
+    addModalOpen,
+    deleteTabTarget,
+    normalizedProject,
+    togglePlay,
+    studioMode,
+    selectedBars,
+    activeBarNumber,
+    seekToBarEvent,
+    seekToSec,
+  ]);
+
+  useEffect(() => {
+    if (!deleteTabTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDeleteTabTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [deleteTabTarget]);
 
   const availableBars = useMemo(
     () => normalizedProject?.bars.map((b) => b.number) ?? [],
@@ -412,13 +487,83 @@ export function TabStudio({
     );
   }, [normalizedProject, activeBarNumber]);
 
+  const existingTabIds = useMemo(
+    () => new Set(tabList.map((t) => t.id)),
+    [tabList],
+  );
+
+  const openAddTabModal = useCallback((initial: AddTabModalTab) => {
+    setAddModalTab(initial);
+    setAddModalOpen(true);
+  }, []);
+
+  const handleLoadDemoTab = useCallback(async () => {
+    if (!inTauri || isLoadingDemo) return;
+    setIsLoadingDemo(true);
+    try {
+      await saveAndOpenTab(
+        DEMO_TAB_PROJECT.id,
+        JSON.stringify(DEMO_TAB_PROJECT, null, 2),
+      );
+      setLeftOpen(false);
+    } finally {
+      setIsLoadingDemo(false);
+    }
+  }, [inTauri, isLoadingDemo, saveAndOpenTab]);
+
+  const handleBackToLibrary = useCallback(() => {
+    stop();
+    setStudioMode('practice');
+    closeActiveTab();
+  }, [stop, closeActiveTab]);
+
+  const handleConfirmDeleteTab = useCallback(async () => {
+    if (!deleteTabTarget || isDeletingTab) return;
+    setIsDeletingTab(true);
+    try {
+      await removeTabFile(deleteTabTarget.fileName);
+      setDeleteTabTarget(null);
+    } finally {
+      setIsDeletingTab(false);
+    }
+  }, [deleteTabTarget, isDeletingTab, removeTabFile]);
+
+  const scrubAtClientX = useCallback(
+    (clientX: number) => {
+      const el = scrubberRef.current;
+      if (!el || !timeline || timeline.totalRealSec <= 0) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      seekToSec(frac * timeline.totalRealSec);
+    },
+    [timeline, seekToSec],
+  );
+
+  const cycleBarPosIndex = useMemo(() => {
+    if (activeBarNumber === null || selectedBars.length === 0) return 0;
+    const idx = selectedBars.indexOf(activeBarNumber);
+    return idx >= 0 ? idx : 0;
+  }, [activeBarNumber, selectedBars]);
+
   const activeHasValidationError = Boolean(
-    loadError || (validationResult && !validationResult.valid),
+    activeFileName && (loadError || (validationResult && !validationResult.valid)),
   );
   const uncertainCount = normalizedProject?.review.uncertain.length ?? 0;
 
+  const projectMaxFret = useMemo(
+    () =>
+      computeFretboardMaxFret(
+        normalizedProject?.bars ?? [],
+        activeBar ?? undefined,
+      ),
+    [normalizedProject?.bars, activeBar],
+  );
+
   const showLeftDrawer =
-    leftOpen || Boolean(listError) || tabList.length === 0 || activeHasValidationError;
+    activeFileName !== null && (leftOpen || activeHasValidationError);
+  const showRightDrawer =
+    activeFileName !== null && rightOpen && !activeHasValidationError && Boolean(normalizedProject);
 
   return (
     <div
@@ -433,10 +578,9 @@ export function TabStudio({
           isLoading={isLoadingList || isLoadingProject}
           onSelect={(fileName) => {
             selectTabFile(fileName);
-            if (tabList.length >= 1) {
-              setLeftOpen(false);
-            }
+            setLeftOpen(false);
           }}
+          onOpenAddTab={() => openAddTabModal('gp')}
           onRefresh={() => void refreshAll()}
           onOpenSettings={onOpenSettings}
         />
@@ -468,24 +612,21 @@ export function TabStudio({
               </button>
             </div>
           </div>
-        ) : tabList.length === 0 && !isLoadingList ? (
-          <div className="tab-empty-card">
-            <FileMusic size={28} />
-            <h2>No tabs found yet</h2>
-            <p>
-              Add a validated <code>*.tab.json</code> file into{' '}
-              <code className="mono-num">{tabsDir || 'tabs/'}</code> (or choose a
-              different folder in Settings) and click Refresh.
-            </p>
-            <button
-              type="button"
-              className="studio-btn is-primary"
-              onClick={() => void refreshAll()}
-            >
-              <RefreshCw size={12} />
-              <span>Refresh Folder</span>
-            </button>
-          </div>
+        ) : activeFileName === null ? (
+          <TabLibraryHub
+            tabsDir={tabsDir}
+            items={tabList}
+            isLoading={isLoadingList}
+            isBusySaving={isLoadingDemo}
+            onSelect={(fileName) => {
+              selectTabFile(fileName);
+              setLeftOpen(false);
+            }}
+            onOpenAddTab={openAddTabModal}
+            onLoadExample={() => void handleLoadDemoTab()}
+            onRequestDelete={(item) => setDeleteTabTarget(item)}
+            onRefresh={() => void refreshAll()}
+          />
         ) : activeHasValidationError ? (
           <div className="tab-validation-card" role="alert">
             <div className="tab-validation-head">
@@ -495,14 +636,35 @@ export function TabStudio({
                   Invalid tab file: <code className="mono-num">{activeFileName}</code>
                 </span>
               </div>
-              <button
-                type="button"
-                className="studio-btn"
-                onClick={() => void refreshAll()}
-              >
-                <RefreshCw size={12} />
-                <span>Reload</span>
-              </button>
+              <div className="tab-validation-actions">
+                <button
+                  type="button"
+                  className="studio-btn"
+                  onClick={handleBackToLibrary}
+                >
+                  <ArrowLeft size={12} />
+                  <span>Library</span>
+                </button>
+                <button
+                  type="button"
+                  className="studio-btn"
+                  onClick={() => void refreshAll()}
+                >
+                  <RefreshCw size={12} />
+                  <span>Reload</span>
+                </button>
+                <button
+                  type="button"
+                  className="studio-btn is-danger"
+                  onClick={() => {
+                    const item = tabList.find((t) => t.fileName === activeFileName);
+                    if (item) setDeleteTabTarget(item);
+                  }}
+                >
+                  <Trash2 size={12} />
+                  <span>Delete</span>
+                </button>
+              </div>
             </div>
             {loadError && <p className="tab-validation-msg">{loadError}</p>}
             {validationResult && validationResult.errors.length > 0 && (
@@ -538,6 +700,7 @@ export function TabStudio({
               studioMode={studioMode}
               leftOpen={showLeftDrawer}
               rightOpen={rightOpen}
+              onBackToLibrary={handleBackToLibrary}
               onToggleLeft={() => setLeftOpen((prev) => !prev)}
               onToggleRight={() => setRightOpen((prev) => !prev)}
               onTogglePlay={togglePlay}
@@ -548,6 +711,13 @@ export function TabStudio({
                 <MixerPopover
                   mixer={mixer}
                   hasTrack={Boolean(audioSource)}
+                  soundEngineTag={
+                    soundfontStatus === 'ready'
+                      ? 'SF2'
+                      : soundfontStatus === 'loading'
+                        ? '...'
+                        : 'Synth'
+                  }
                   shapeEntries={shapeEntries}
                   shapeAlternatives={studioState?.shapeAlternatives}
                   onMixerChange={updateMixer}
@@ -619,28 +789,155 @@ export function TabStudio({
                   }
                 />
 
+                {timeline && timeline.totalRealSec > 0 && (
+                  <div className="tab-panel tab-scrubber-bar">
+                    <button
+                      type="button"
+                      className="micro-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        seekToSec(0);
+                      }}
+                      title="Restart cycle (Home)"
+                      aria-label="Restart cycle"
+                    >
+                      <SkipBack size={11} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="micro-btn"
+                      disabled={cycleBarPosIndex <= 0}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        const prevBar = selectedBars[Math.max(0, cycleBarPosIndex - 1)];
+                        if (prevBar !== undefined) seekToBarEvent(prevBar, 0);
+                      }}
+                      title="Previous bar (Left Arrow)"
+                      aria-label="Previous bar"
+                    >
+                      <ChevronLeft size={12} />
+                    </button>
+
+                    <div
+                      ref={scrubberRef}
+                      className="tab-scrubber-track"
+                      role="slider"
+                      tabIndex={0}
+                      aria-label="Cycle playback position"
+                      aria-valuemin={0}
+                      aria-valuemax={Math.round(timeline.totalRealSec * 10) / 10}
+                      aria-valuenow={Math.round(playheadCycleSec * 10) / 10}
+                      title="Click or drag to seek within current loop"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        isScrubbingRef.current = true;
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        scrubAtClientX(e.clientX);
+                      }}
+                      onPointerMove={(e) => {
+                        if (!isScrubbingRef.current) return;
+                        scrubAtClientX(e.clientX);
+                      }}
+                      onPointerUp={(e) => {
+                        isScrubbingRef.current = false;
+                        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        isScrubbingRef.current = false;
+                      }}
+                    >
+                      <div
+                        className="tab-scrubber-fill"
+                        style={{
+                          width: `${Math.max(
+                            0,
+                            Math.min(100, (playheadCycleSec / timeline.totalRealSec) * 100),
+                          )}%`,
+                        }}
+                      />
+                      <div className="tab-scrubber-ticks" aria-hidden="true">
+                        {timeline.bars.map((sBar, idx) => {
+                          const leftPct = (sBar.cycleStartRealSec / timeline.totalRealSec) * 100;
+                          const labelStep =
+                            timeline.bars.length > 32
+                              ? Math.ceil(timeline.bars.length / 10)
+                              : timeline.bars.length > 16
+                                ? 2
+                                : 1;
+                          const showLabel = idx % labelStep === 0;
+                          return (
+                            <span
+                              key={sBar.bar.number}
+                              className="tab-scrubber-tick"
+                              style={{ left: `${leftPct}%` }}
+                            >
+                              {showLabel && (
+                                <span className="tab-scrubber-tick-label mono-num">
+                                  {sBar.bar.number}
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <div
+                        className="tab-scrubber-thumb"
+                        style={{
+                          left: `${Math.max(
+                            0,
+                            Math.min(100, (playheadCycleSec / timeline.totalRealSec) * 100),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      className="micro-btn"
+                      disabled={cycleBarPosIndex >= selectedBars.length - 1}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        const nextBar =
+                          selectedBars[Math.min(selectedBars.length - 1, cycleBarPosIndex + 1)];
+                        if (nextBar !== undefined) seekToBarEvent(nextBar, 0);
+                      }}
+                      title="Next bar (Right Arrow)"
+                      aria-label="Next bar"
+                    >
+                      <ChevronRight size={12} />
+                    </button>
+
+                    <span className="tab-scrubber-readout mono-num">
+                      Bar {activeBar.number} ({cycleBarPosIndex + 1}/{selectedBars.length})
+                    </span>
+                  </div>
+                )}
+
                 {inTauri &&
                   soundfontList &&
                   soundfontList.installed.length === 0 &&
                   !sfBannerDismissed && (
                     <div className="tab-sf-banner">
                       <span className="tab-sf-banner-text">
-                        Using basic synth. Download real Fender Electric Guitar samples (~7 MB) for authentic sound:
+                        Using basic synth. Download Studio Fender Electric Guitar DI (~63 MB) for authentic amp sound:
                       </span>
                       <div className="tab-sf-banner-actions">
                         <button
                           type="button"
                           className="micro-btn is-primary"
                           disabled={isDownloadingSf2}
-                          onClick={() => void handleDownloadPresetSf2('freepats-fender-clean')}
+                          onClick={() => void handleDownloadPresetSf2('freepats-fender-direct')}
                         >
                           <Download size={11} />
                           <span>
-                            {isDownloadingSf2 && downloadingPresetId === 'freepats-fender-clean'
+                            {isDownloadingSf2 && downloadingPresetId === 'freepats-fender-direct'
                               ? sf2DownloadPct !== null
                                 ? `Downloading ${Math.round(sf2DownloadPct)}%`
                                 : 'Downloading...'
-                              : 'Download Fender Guitar (7 MB)'}
+                              : 'Download Studio Fender DI (63 MB)'}
                           </span>
                         </button>
                         <button
@@ -689,7 +986,7 @@ export function TabStudio({
                         setPracticeView('cards');
                       }}
                     >
-                      Strings + Hits
+                      Fretboard + Hits
                     </button>
                     <button
                       type="button"
@@ -731,6 +1028,8 @@ export function TabStudio({
                       tuning={normalizedProject.tuning}
                       shapes={normalizedProject.shapes}
                       shapeAlternatives={studioState?.shapeAlternatives}
+                      maxFret={projectMaxFret}
+                      capo={normalizedProject.capo}
                     />
 
                     <HitCards
@@ -739,7 +1038,7 @@ export function TabStudio({
                       shapes={normalizedProject.shapes}
                       tuning={normalizedProject.tuning}
                       onSelectEvent={(evIdx) => {
-                        focusBarAndEvent(activeBar.number, evIdx, false);
+                        seekToBarEvent(activeBar.number, evIdx);
                         if (!isPlaying) {
                           auditionEvent(activeBar, evIdx);
                         }
@@ -756,7 +1055,7 @@ export function TabStudio({
                     activeBarNumber={activeBar.number}
                     activeEventIndex={activeEventIndex}
                     onSelectEvent={(barNum, evIdx) => {
-                      focusBarAndEvent(barNum, evIdx, false);
+                      seekToBarEvent(barNum, evIdx);
                       const targetBar = normalizedProject.bars.find(
                         (b) => b.number === barNum,
                       );
@@ -772,7 +1071,7 @@ export function TabStudio({
         )}
       </main>
 
-      {rightOpen && (
+      {showRightDrawer && (
         <aside className="loops-pane tab-studio-right-pane">
           <div className="tab-right-tabs" role="tablist" aria-label="Right panel tabs">
             <button
@@ -835,6 +1134,80 @@ export function TabStudio({
             </div>
           )}
         </aside>
+      )}
+
+      <AddTabModal
+        open={addModalOpen}
+        inTauri={inTauri}
+        initialTab={addModalTab}
+        existingIds={existingTabIds}
+        onClose={() => setAddModalOpen(false)}
+        onSaveTab={async (tabId, rawJson) => {
+          await saveAndOpenTab(tabId, rawJson);
+          setLeftOpen(false);
+        }}
+        onLoadExample={handleLoadDemoTab}
+      />
+
+      {deleteTabTarget && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isDeletingTab) {
+              setDeleteTabTarget(null);
+            }
+          }}
+        >
+          <div
+            className="modal-card tab-delete-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tab-delete-title"
+          >
+            <div className="modal-header">
+              <h2 id="tab-delete-title" className="modal-title">
+                Delete Tab Project
+              </h2>
+              <button
+                type="button"
+                className="icon-ghost-btn"
+                onClick={() => setDeleteTabTarget(null)}
+                disabled={isDeletingTab}
+                aria-label="Close"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="tab-delete-text">
+                Delete{' '}
+                <strong>
+                  {deleteTabTarget.title ?? deleteTabTarget.fileName}
+                </strong>{' '}
+                (<code>{deleteTabTarget.fileName}</code>) and its saved sync/practice state?
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="studio-btn"
+                onClick={() => setDeleteTabTarget(null)}
+                disabled={isDeletingTab}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="studio-btn is-danger"
+                onClick={() => void handleConfirmDeleteTab()}
+                disabled={isDeletingTab}
+              >
+                <Trash2 size={12} />
+                <span>{isDeletingTab ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -11,6 +11,7 @@ import {
 import type {
   NormalizedTabBar,
   NormalizedTabProject,
+  StrokeDirection,
   StudioMixerState,
   TabNote,
 } from '../../../types/tab';
@@ -27,8 +28,11 @@ export interface BackingBufferInfo {
 const LOOKAHEAD_SEC = 0.14;
 const SCHEDULER_INTERVAL_MS = 25;
 
-function strumSpreadFor(noteCount: number): number {
-  return noteCount >= 4 ? 0.013 : 0.01;
+function strumSpreadFor(noteCount: number, stroke?: StrokeDirection): number {
+  if (stroke === 'up') {
+    return noteCount >= 4 ? 0.0095 : 0.0075;
+  }
+  return noteCount >= 4 ? 0.012 : 0.01;
 }
 
 function slideSemitonesFor(slide: TabNote['slide']): number {
@@ -63,6 +67,7 @@ export class TabAudioEngine {
   private rawPreviewBaseTrackSec = 0;
 
   private originAudioTime = 0;
+  private startAudioFloor = 0;
   private lastScheduledAbsTime = 0;
   private activeTimeline: CycleTimeline | null = null;
   private activeProject: NormalizedTabProject | null = null;
@@ -99,7 +104,7 @@ export class TabAudioEngine {
       const ampRef = this.amp;
       this.initPromise = createKarplusStrongNode(ctxRef).then((node) => {
         if (node) {
-          node.connect(ampRef.guitarInputBus);
+          node.connect(ampRef.ksInputBus);
           this.ksNode = node;
         }
       });
@@ -170,6 +175,7 @@ export class TabAudioEngine {
     sustainSec: number,
     staccato = false,
     velocityScale = 1,
+    stroke?: StrokeDirection,
   ): void {
     if (!this.ctx || !this.amp) return;
     if (note.tie) return;
@@ -203,6 +209,7 @@ export class TabAudioEngine {
         {
           velocity,
           stringNumber: note.s,
+          stroke,
           staccato,
           palmMute: note.palmMute,
           dead: note.dead,
@@ -226,6 +233,7 @@ export class TabAudioEngine {
         freq,
         durationSec: ringDur,
         stringNumber: note.s,
+        stroke,
         velocity,
         palmMute: note.palmMute,
         dead: note.dead,
@@ -238,6 +246,9 @@ export class TabAudioEngine {
         slideSemitones: slideSemitonesFor(note.slide),
       });
     } else {
+      if (!note.hammer && !note.pull && !note.dead) {
+        this.amp.schedulePickTransient(startTimeSec, velocity, stroke === 'up');
+      }
       this.amp.scheduleFallbackPluck(
         freq,
         startTimeSec,
@@ -257,6 +268,16 @@ export class TabAudioEngine {
     if (ev.isRest) {
       if (this.ctx) {
         this.sf2Sampler?.chokeAllStrings(this.ctx, eventAudioTime);
+        if (this.ksNode) {
+          const startSample = Math.max(
+            this.ctx.currentTime * this.ctx.sampleRate,
+            eventAudioTime * this.ctx.sampleRate,
+          );
+          this.postKs({
+            type: 'chokeAll',
+            startSample: Math.round(startSample),
+          });
+        }
       }
       return;
     }
@@ -267,14 +288,15 @@ export class TabAudioEngine {
         ? [...ev.notes].sort((a, b) => a.s - b.s)
         : [...ev.notes].sort((a, b) => b.s - a.s);
 
-    const spread = strumSpreadFor(orderedNotes.length);
+    const spread = strumSpreadFor(orderedNotes.length, ev.stroke);
     const isStaccato = Boolean(
       ev.durationTicks <= 480 && ev.notes.some((n) => n.accent && !n.letRing),
     );
 
     orderedNotes.forEach((note, idx) => {
-      const pluckTime = eventAudioTime + idx * spread;
-      const velocityScale = idx === 0 ? 1.04 : Math.max(0.86, 1 - idx * 0.04);
+      const microJitter = idx > 0 ? (((idx * 17) % 3) - 1) * 0.0012 : 0;
+      const pluckTime = Math.max(eventAudioTime, eventAudioTime + idx * spread + microJitter);
+      const velocityScale = idx === 0 ? 1.04 : Math.max(0.84, 1 - idx * 0.045);
       this.scheduleNotePluck(
         note,
         project,
@@ -282,6 +304,7 @@ export class TabAudioEngine {
         evWrapper.sustainRealSec,
         isStaccato,
         velocityScale,
+        ev.stroke,
       );
     });
   }
@@ -290,8 +313,16 @@ export class TabAudioEngine {
     sBar: ScheduledCycleBar,
     project: NormalizedTabProject,
     barAudioStart: number,
+    windowStartAbs: number,
+    windowEndAbs: number,
   ): void {
     if (!this.ctx || !this.amp || !this.activeMixer.backingEnabled) return;
+    if (
+      barAudioStart > windowEndAbs ||
+      barAudioStart + sBar.cycleDurationRealSec <= windowStartAbs
+    ) {
+      return;
+    }
 
     const bassFreq = resolveRootBassFreq(sBar.bar, project.tuning, project.capo);
     const bassMidi = freqToMidi(bassFreq);
@@ -302,6 +333,7 @@ export class TabAudioEngine {
 
     for (let i = 0; i < beatsCount * 2; i++) {
       const t = barAudioStart + i * 0.5 * beatDur;
+      if (t <= windowStartAbs || t > windowEndAbs) continue;
       const dur = 0.44 * beatDur;
       if (useSf2Bass && this.sf2Sampler) {
         this.sf2Sampler.scheduleBackingBass(
@@ -318,6 +350,7 @@ export class TabAudioEngine {
 
     for (let b = 0; b < beatsCount; b++) {
       const t = barAudioStart + b * beatDur;
+      if (t <= windowStartAbs || t > windowEndAbs) continue;
       if (useSf2Drums && this.sf2Sampler) {
         this.sf2Sampler.scheduleBackingDrum(
           this.ctx,
@@ -337,20 +370,51 @@ export class TabAudioEngine {
     timeline: CycleTimeline,
     cycleStartAudioTime: number,
     backing: BackingBufferInfo,
+    minAudioStart: number,
   ): void {
     if (!this.ctx || !this.amp) return;
 
     for (const run of timeline.trackRuns) {
-      const runStartAudio = cycleStartAudioTime + run.cycleStartRealSec;
-      const offsetInRenderedSec =
-        (run.trackStartSec - backing.regionStartSec) / backing.speed;
+      if (run.trackEndSec <= backing.regionStartSec + 0.02) {
+        continue;
+      }
 
-      if (offsetInRenderedSec < 0 || offsetInRenderedSec >= backing.buffer.duration) {
+      let runStartAudio = cycleStartAudioTime + run.cycleStartRealSec;
+      let offsetInRenderedSec: number;
+      let remainingRealDur: number;
+
+      if (run.trackStartSec < backing.regionStartSec) {
+        const leadSkipTrackSec = backing.regionStartSec - run.trackStartSec;
+        const leadSkipRealSec = leadSkipTrackSec / backing.speed;
+        runStartAudio += leadSkipRealSec;
+        offsetInRenderedSec = 0;
+        remainingRealDur = run.realDurationSec - leadSkipRealSec;
+      } else {
+        offsetInRenderedSec =
+          (run.trackStartSec - backing.regionStartSec) / backing.speed;
+        remainingRealDur = run.realDurationSec;
+      }
+
+      if (minAudioStart > runStartAudio) {
+        const trimSec = minAudioStart - runStartAudio;
+        if (trimSec >= remainingRealDur - 0.02) {
+          continue;
+        }
+        runStartAudio += trimSec;
+        offsetInRenderedSec += trimSec;
+        remainingRealDur -= trimSec;
+      }
+
+      if (
+        remainingRealDur <= 0.02 ||
+        offsetInRenderedSec < 0 ||
+        offsetInRenderedSec >= backing.buffer.duration
+      ) {
         continue;
       }
 
       const maxPlayable = backing.buffer.duration - offsetInRenderedSec;
-      const playDur = Math.min(run.realDurationSec, maxPlayable);
+      const playDur = Math.min(remainingRealDur, maxPlayable);
       if (playDur <= 0.02) continue;
 
       const src = this.ctx.createBufferSource();
@@ -409,15 +473,23 @@ export class TabAudioEngine {
       if (!this.scheduledCycles.has(cIdx)) {
         this.scheduledCycles.add(cIdx);
         if (this.activeBacking) {
-          this.scheduleTrackForCycle(timeline, cycleStartAudio, this.activeBacking);
-        }
-        for (const sBar of timeline.bars) {
-          this.scheduleBackingForBar(
-            sBar,
-            project,
-            cycleStartAudio + sBar.cycleStartRealSec,
+          this.scheduleTrackForCycle(
+            timeline,
+            cycleStartAudio,
+            this.activeBacking,
+            cIdx === 0 ? this.startAudioFloor : cycleStartAudio,
           );
         }
+      }
+
+      for (const sBar of timeline.bars) {
+        this.scheduleBackingForBar(
+          sBar,
+          project,
+          cycleStartAudio + sBar.cycleStartRealSec,
+          this.lastScheduledAbsTime,
+          horizon,
+        );
       }
 
       for (const evWrapper of timeline.allEvents) {
@@ -531,6 +603,7 @@ export class TabAudioEngine {
     project: NormalizedTabProject,
     backing: BackingBufferInfo | null,
     onTick: (pos: CyclePlayheadPosition) => void,
+    startOffsetSec = 0,
   ): Promise<void> {
     this.stop();
     const ctx = await this.ensureReady();
@@ -541,8 +614,14 @@ export class TabAudioEngine {
     this.onTickCallback = onTick;
     this.amp?.setMixer(this.activeMixer, Boolean(backing));
 
-    this.originAudioTime = ctx.currentTime + 0.05;
-    this.lastScheduledAbsTime = this.originAudioTime - 1e-6;
+    const clampedOffset =
+      timeline.totalRealSec > 0
+        ? Math.max(0, Math.min(timeline.totalRealSec - 0.001, startOffsetSec))
+        : 0;
+    const startAudioNow = ctx.currentTime + 0.04;
+    this.originAudioTime = startAudioNow - clampedOffset;
+    this.startAudioFloor = startAudioNow;
+    this.lastScheduledAbsTime = startAudioNow - 1e-6;
     this.scheduledCycles.clear();
     this.isPlaying = true;
 
@@ -579,6 +658,7 @@ export class TabAudioEngine {
     if (this.ctx && this.sf2Sampler) {
       this.sf2Sampler.stopAll(this.ctx);
     }
+    this.amp?.stopAllScheduled();
     this.stopActiveTrackNodes();
     this.stopRawPreview();
   }
@@ -604,9 +684,17 @@ export class TabAudioEngine {
         ? [...ev.notes].sort((a, b) => a.s - b.s)
         : [...ev.notes].sort((a, b) => b.s - a.s);
 
-    const spread = strumSpreadFor(orderedNotes.length);
+    const spread = strumSpreadFor(orderedNotes.length, ev.stroke);
     orderedNotes.forEach((note, idx) => {
-      this.scheduleNotePluck(note, project, now + idx * spread, sustainSec);
+      this.scheduleNotePluck(
+        note,
+        project,
+        now + idx * spread,
+        sustainSec,
+        false,
+        1,
+        ev.stroke,
+      );
     });
   }
 

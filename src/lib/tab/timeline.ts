@@ -60,6 +60,7 @@ export interface CyclePlayheadPosition {
   beatIndex: number;
   barProgress: number;
   trackTimeSec: number;
+  cycleElapsedSec: number;
 }
 
 export function clampSpeed(speed: number): number {
@@ -200,16 +201,16 @@ export function computeBarTrackSpans(
   }
 
   return bars.map((bar, i) => {
-    const start = Math.max(0, startTimes[i]);
-    let end: number;
+    const rawStart = startTimes[i];
+    let rawEnd: number;
     if (i + 1 < n) {
-      end = Math.max(start + 0.05, startTimes[i + 1]);
+      rawEnd = Math.max(rawStart + 0.05, startTimes[i + 1]);
     } else {
-      const prevDur = i > 0 ? Math.max(0.05, start - Math.max(0, startTimes[i - 1])) : barDurs[i];
+      const prevDur = i > 0 ? Math.max(0.05, rawStart - startTimes[i - 1]) : barDurs[i];
       const durScale = i > 0 && barDurs[i - 1] > 0 ? prevDur / barDurs[i - 1] : 1;
-      end = start + barDurs[i] * durScale;
+      rawEnd = rawStart + barDurs[i] * durScale;
     }
-    const trackDurationSec = end - start;
+    const trackDurationSec = rawEnd - rawStart;
     const effectiveBpm =
       trackDurationSec > 0
         ? (bar.durationTicks / TICKS_PER_QUARTER) * (60 / trackDurationSec)
@@ -217,8 +218,8 @@ export function computeBarTrackSpans(
 
     return {
       barNumber: bar.number,
-      trackStartSec: start,
-      trackEndSec: end,
+      trackStartSec: rawStart,
+      trackEndSec: rawEnd,
       trackDurationSec,
       effectiveBpm,
     };
@@ -309,9 +310,10 @@ export function buildCycleTimeline(
   }
 
   let renderRegion: { startSec: number; endSec: number } | null = null;
-  if (trackRuns.length > 0) {
-    const minStart = Math.min(...trackRuns.map((r) => r.trackStartSec));
-    const maxEnd = Math.max(...trackRuns.map((r) => r.trackEndSec));
+  const positiveRuns = trackRuns.filter((r) => r.trackEndSec > 0.02);
+  if (positiveRuns.length > 0) {
+    const minStart = Math.max(0, Math.min(...positiveRuns.map((r) => r.trackStartSec)));
+    const maxEnd = Math.max(...positiveRuns.map((r) => r.trackEndSec));
     if (maxEnd > minStart) {
       renderRegion = {
         startSec: Math.max(0, Math.floor((minStart - 0.25) * 100) / 100),
@@ -379,7 +381,23 @@ export function locateCyclePosition(
     beatIndex,
     barProgress,
     trackTimeSec,
+    cycleElapsedSec: wrapped,
   };
+}
+
+/**
+ * Finds the cycle offset in real playback seconds for the given bar number and event index.
+ */
+export function findEventCycleOffsetSec(
+  timeline: CycleTimeline,
+  barNumber: number,
+  eventIndex = 0,
+): number | null {
+  const sBar = timeline.bars.find((b) => b.bar.number === barNumber);
+  if (!sBar) return null;
+  if (sBar.events.length === 0) return sBar.cycleStartRealSec;
+  const idx = Math.max(0, Math.min(sBar.events.length - 1, eventIndex));
+  return sBar.events[idx].cycleStartRealSec;
 }
 
 /**

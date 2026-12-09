@@ -68,7 +68,7 @@ export function MiniTab({
         <span className="minitab-title">Tablature View</span>
         <span className="minitab-hint mono-num">
           Showing {renderedBars.length} bar{renderedBars.length === 1 ? '' : 's'} from cycle
-          (click any beat column to inspect)
+          (click any beat to jump or play from there)
         </span>
       </div>
 

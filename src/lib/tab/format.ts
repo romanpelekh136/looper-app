@@ -1,6 +1,7 @@
 import type {
   ChordShape,
   HitCard,
+  HitCardNote,
   HitCardSingleNote,
   NormalizedTabBar,
   NormalizedTabEvent,
@@ -309,17 +310,48 @@ function stringPitchLabel(stringNum: number, tuning: readonly string[]): string 
   return stripped || `s${stringNum}`;
 }
 
+function formatNoteFretText(n: TabNote): string {
+  const base = n.dead ? 'x' : n.harmonic ? `◇${n.f}` : `${n.f}`;
+  return n.ghost ? `(${base})` : base;
+}
+
+function buildCardNotes(
+  notes: readonly TabNote[],
+  tuning: readonly string[],
+): HitCardNote[] {
+  if (notes.length === 0) return [];
+  return [...notes]
+    .sort((a, b) => a.s - b.s)
+    .map((n) => ({
+      stringNum: n.s,
+      stringPitch: stringPitchLabel(n.s, tuning),
+      fretText: formatNoteFretText(n),
+    }));
+}
+
+function formatStringsSummary(notes: readonly HitCardNote[]): string {
+  if (notes.length === 0) return '';
+  if (notes.length === 1) {
+    return `Str ${notes[0].stringNum} (${notes[0].stringPitch})`;
+  }
+  const nums = notes.map((n) => n.stringNum);
+  const isContiguous = nums.every((num, idx) => idx === 0 || num === nums[idx - 1] + 1);
+  if (isContiguous) {
+    return `Str ${nums[0]}-${nums[nums.length - 1]}`;
+  }
+  return `Str ${nums.join(',')}`;
+}
+
 function buildSingleNoteInfo(
   notes: readonly TabNote[],
   tuning: readonly string[],
 ): HitCardSingleNote | undefined {
   if (notes.length !== 1) return undefined;
   const n = notes[0];
-  const base = n.dead ? 'x' : n.harmonic ? `◇${n.f}` : `${n.f}`;
   return {
     stringNum: n.s,
     stringPitch: stringPitchLabel(n.s, tuning),
-    fretText: n.ghost ? `(${base})` : base,
+    fretText: formatNoteFretText(n),
   };
 }
 
@@ -376,6 +408,8 @@ export function buildHitCards(
         : undefined;
     const slideDir: NoteSlide | undefined = slideNote?.slide;
 
+    const cardNotes = ev.isRest ? [] : buildCardNotes(ev.notes, tuning);
+
     cards.push({
       eventIndex: ev.index,
       mergedEventIndices: [ev.index],
@@ -389,6 +423,8 @@ export function buildHitCards(
       label: ev.label ?? defaultCardLabel(ev.isRest, strings, ev.stroke),
       chordName,
       fretsSummary: ev.isRest ? '' : formatFretSummary(ev.notes),
+      stringsSummary: ev.isRest ? '' : formatStringsSummary(cardNotes),
+      notes: cardNotes,
       singleNote: ev.isRest ? undefined : buildSingleNoteInfo(ev.notes, tuning),
       isSustained: ev.tiedToNext,
       hasBend,

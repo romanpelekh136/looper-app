@@ -28,6 +28,8 @@ export function HitCards({
 }: HitCardsProps) {
   const activeCardRef = useRef<HTMLButtonElement | null>(null);
   const cards = buildHitCards(bar, shapes, tuning);
+  const stringCount = Math.max(1, tuning?.length ?? 6);
+  const allStringNums = Array.from({ length: stringCount }, (_, idx) => idx + 1);
 
   useEffect(() => {
     activeCardRef.current?.scrollIntoView({
@@ -61,6 +63,7 @@ export function HitCards({
         {cards.map((card, idx) => {
           const isActive = card.mergedEventIndices.includes(activeEventIndex);
           const showBeatDivider = idx > 0 && card.beatIndex !== cards[idx - 1].beatIndex;
+          const hitStringSet = new Set(card.strings);
 
           const techTags = [
             card.hasBend ? formatBendTag(card.bendSemitones) : null,
@@ -80,10 +83,31 @@ export function HitCards({
                 ? 'is-down'
                 : 'is-neutral';
 
+          const strokeText =
+            card.stroke === 'up'
+              ? '↑ Up'
+              : card.stroke === 'down'
+                ? '↓ Down'
+                : '• Pick';
+
+          const beatDisplay =
+            card.isTuplet && !card.beatLabel.includes('trip')
+              ? `${card.beatLabel} ×3`
+              : card.beatLabel;
+
           const tooltipParts = [
             `Beat ${card.beatLabel}`,
-            card.isRest ? 'Rest' : card.chordName ?? card.fretsSummary,
-            card.stroke === 'down' ? 'Downstroke' : card.stroke === 'up' ? 'Upstroke' : null,
+            card.isRest ? 'Rest' : card.chordName ?? card.stringsSummary,
+            card.notes.length > 0
+              ? card.notes
+                  .map((n) => `${n.stringNum}(${n.stringPitch}):${n.fretText}`)
+                  .join(' ')
+              : null,
+            card.stroke === 'down'
+              ? 'Downstroke'
+              : card.stroke === 'up'
+                ? 'Upstroke'
+                : null,
             techTags.length > 0 ? techTags.join(', ') : null,
           ].filter(Boolean);
 
@@ -98,64 +122,105 @@ export function HitCards({
               <button
                 ref={isActive ? activeCardRef : undefined}
                 type="button"
-                style={{ flex: `${card.durationTicks} 0 66px` }}
+                style={{ flex: `${card.durationTicks} 0 112px` }}
                 className={`hit-card-btn ${strokeClass} ${isActive ? 'is-active' : ''}`}
                 onClick={() => onSelectEvent(card.eventIndex)}
                 title={tooltipParts.join(' | ')}
               >
                 <div className="hit-card-top mono-num">
-                  <span className="hit-card-beat">
-                    {card.beatLabel}
-                    {card.isTuplet ? ' 3' : ''}
-                  </span>
-                  {(card.hasAccent || card.isSustained) && (
-                    <span className="hit-card-flag">
-                      {card.hasAccent ? '>' : 'HOLD'}
+                  <div className="hit-card-top-left">
+                    <span className="hit-card-beat">{beatDisplay}</span>
+                    {(card.hasAccent || card.isSustained) && (
+                      <span className="hit-card-flag">
+                        {card.hasAccent ? '>' : 'HOLD'}
+                      </span>
+                    )}
+                  </div>
+
+                  {!card.isRest && (
+                    <span className={`hit-card-stroke-pill ${strokeClass}`}>
+                      {strokeText}
                     </span>
                   )}
                 </div>
 
                 {card.isRest ? (
-                  <div className="hit-card-main">
+                  <div className="hit-card-main is-rest-main">
                     <span className="hit-card-rest-label">REST</span>
-                  </div>
-                ) : card.singleNote ? (
-                  <div className="hit-card-main">
-                    <div className="hit-card-note-row">
-                      <span className="hit-card-string-tag mono-num">
-                        {card.singleNote.stringPitch}
-                      </span>
-                      <span className="hit-card-fret-big mono-num">
-                        {card.singleNote.fretText}
-                      </span>
-                    </div>
                   </div>
                 ) : (
                   <div className="hit-card-main">
-                    <div className="hit-card-chord-row">
-                      <span className="hit-card-chord-name">
-                        {card.chordName ?? 'Chord'}
-                      </span>
-                      <span className={`hit-card-stroke-pill ${strokeClass}`}>
-                        {card.stroke === 'up'
-                          ? '↑'
-                          : card.stroke === 'down'
-                            ? '↓'
-                            : '•'}
-                      </span>
+                    <div className="hit-card-mini-strings" aria-hidden="true">
+                      {allStringNums.map((sNum) => (
+                        <span
+                          key={sNum}
+                          className={`hit-mini-str ${hitStringSet.has(sNum) ? 'is-hit' : ''}`}
+                        />
+                      ))}
                     </div>
-                    <div className="hit-card-frets-sub mono-num">
-                      {card.fretsSummary}
+
+                    <div className="hit-card-content">
+                      {card.singleNote ? (
+                        <div className="hit-card-note-row">
+                          <span className="hit-card-string-tag mono-num">
+                            {card.singleNote.stringNum} ({card.singleNote.stringPitch})
+                          </span>
+                          <span className="hit-card-fret-big mono-num">
+                            {card.singleNote.fretText}
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="hit-card-chord-row">
+                            {card.chordName && (
+                              <span className="hit-card-chord-name">
+                                {card.chordName}
+                              </span>
+                            )}
+                            {card.stringsSummary && (
+                              <span className="hit-card-strings-badge mono-num">
+                                {card.stringsSummary}
+                              </span>
+                            )}
+                          </div>
+
+                          <div
+                            className={`hit-card-note-grid ${
+                              card.notes.length >= 4 ? 'is-dense' : ''
+                            }`}
+                          >
+                            {card.notes.map((n) => (
+                              <span
+                                key={n.stringNum}
+                                className="hit-card-note-chip mono-num"
+                              >
+                                <span className="hit-card-chip-str">
+                                  {n.stringNum}
+                                  {n.stringPitch}
+                                </span>
+                                <span className="hit-card-chip-fret">
+                                  {n.fretText}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
 
                 <div className="hit-card-tech-rail">
-                  {techTags.length > 0 ? (
-                    <span className="hit-card-tech-tag">{techTags[0]}</span>
-                  ) : (
-                    <span className="hit-card-dur-bar" />
+                  {techTags.length > 0 && (
+                    <div className="hit-card-tech-tags">
+                      {techTags.slice(0, 2).map((tag) => (
+                        <span key={tag} className="hit-card-tech-tag">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
                   )}
+                  <span className="hit-card-dur-bar" />
                 </div>
               </button>
             </Fragment>

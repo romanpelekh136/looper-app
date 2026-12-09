@@ -60,6 +60,7 @@ export interface ResolvedTonePreset {
 
 export interface ResolvedTabSoundFontPresets {
   tones: Record<GuitarTone, ResolvedTonePreset>;
+  muted: Sf2Preset | null;
   bass: Sf2Preset | null;
   drums: Sf2Preset | null;
   isGeneralMidi: boolean;
@@ -124,7 +125,7 @@ function centsToHz(cents: number): number {
 function sustainCbToGain(cb: number): number {
   if (!Number.isFinite(cb) || cb <= 0) return 1;
   if (cb >= 960) return 0;
-  return Math.pow(10, -(cb * 0.4) / 20);
+  return Math.pow(10, -(cb * 0.1) / 20);
 }
 
 interface RawGenMap {
@@ -247,7 +248,7 @@ function applyGenerator(
       map.decayTc = i16Val;
       break;
     case GEN_SUSTAIN_VOL_ENV:
-      map.sustainCb = Math.max(0, u16Val);
+      map.sustainCb = i16Val;
       break;
     case GEN_RELEASE_VOL_ENV:
       map.releaseTc = i16Val;
@@ -264,7 +265,7 @@ function applyGenerator(
       map.velHi = (u16Val >> 8) & 0xff;
       break;
     case GEN_INITIAL_ATTENUATION:
-      map.attenuationCb = Math.max(0, u16Val);
+      map.attenuationCb = i16Val;
       break;
     case GEN_COARSE_TUNE:
       map.coarseTune = i16Val;
@@ -540,8 +541,8 @@ export function parseSoundFont2(buffer: ArrayBuffer): ParsedSoundFont {
               : 60;
 
         const totalAttenCb = Math.max(0, iz.attenuationCb + pz.attenuationCb);
-        // SF2 spec specifies roughly 0.4 * centibels perceptual scaling
-        const attenuationGain = Math.pow(10, -(totalAttenCb * 0.4) / 20);
+        // SF2 / FluidSynth perceptual attenuation scaling (0.4 * 0.1 dB = 0.04 dB/cB)
+        const attenuationGain = Math.pow(10, -(totalAttenCb * 0.04) / 20);
 
         const attackTc = (iz.attackTc ?? -8500) + (pz.attackTc ?? 0);
         const decayTc = (iz.decayTc ?? 1900) + (pz.decayTc ?? 0);
@@ -674,6 +675,65 @@ export function selectZoneForNote(
   return selectZonesForNote(preset, midiNote, velocity, 1)[0] ?? null;
 }
 
+/**
+ * Selects zones with neighbor-key round-robin variation when the same note repeats,
+ * returning distinct sample indices while letting the caller pitch back to exact `midiNote`.
+ */
+export function selectRoundRobinZones(
+  preset: Sf2Preset,
+  midiNote: number,
+  velocity = 100,
+  rrStep = 0,
+  maxLayers = 2,
+): { zones: Sf2Zone[]; borrowedSemitones: number } {
+  const nativeZones = selectZonesForNote(preset, midiNote, velocity, maxLayers);
+  if (nativeZones.length === 0 || rrStep % 3 === 0) {
+    return { zones: nativeZones, borrowedSemitones: 0 };
+  }
+
+  const shift = rrStep % 3 === 1 ? -1 : 1;
+  const neighborKey = Math.max(0, Math.min(127, Math.round(midiNote) + shift));
+  const vel = Math.max(1, Math.min(127, Math.round(velocity)));
+  const nativeSampleSet = new Set(nativeZones.map((z) => z.sampleIndex));
+  const seenSamples = new Set<number>();
+  const neighborZones: Sf2Zone[] = [];
+
+  for (const z of preset.zones) {
+    if (
+      neighborKey >= z.keyLo &&
+      neighborKey <= z.keyHi &&
+      vel >= z.velLo &&
+      vel <= z.velHi &&
+      !nativeSampleSet.has(z.sampleIndex) &&
+      !seenSamples.has(z.sampleIndex)
+    ) {
+      seenSamples.add(z.sampleIndex);
+      neighborZones.push(z);
+      if (neighborZones.length >= maxLayers) break;
+    }
+  }
+
+  if (neighborZones.length === 0) {
+    for (const z of preset.zones) {
+      if (
+        neighborKey >= z.keyLo &&
+        neighborKey <= z.keyHi &&
+        !nativeSampleSet.has(z.sampleIndex) &&
+        !seenSamples.has(z.sampleIndex)
+      ) {
+        seenSamples.add(z.sampleIndex);
+        neighborZones.push(z);
+        if (neighborZones.length >= maxLayers) break;
+      }
+    }
+  }
+
+  if (neighborZones.length > 0) {
+    return { zones: neighborZones, borrowedSemitones: shift };
+  }
+  return { zones: nativeZones, borrowedSemitones: 0 };
+}
+
 function findPreset(
   presets: readonly Sf2Preset[],
   bank: number,
@@ -702,11 +762,13 @@ export function resolveTabSoundFontPresets(
 
   const hasGmElectricGuitar = Boolean(prog27 || prog29 || prog30);
   const fallbackFirst = sf.presets[0];
+  const mutedByName = sf.presets.find((p) => /mute/i.test(p.name)) ?? null;
 
   if (hasGmElectricGuitar) {
     const cleanPreset = prog27 ?? prog26 ?? prog25 ?? prog28 ?? fallbackFirst;
     const crunchPreset = prog29 ?? prog27 ?? fallbackFirst;
     const distPreset = prog30 ?? prog29 ?? prog27 ?? fallbackFirst;
+    const mutedPreset = prog28 ?? mutedByName;
 
     const bassPreset =
       findPreset(sf.presets, 0, 33) ??
@@ -730,6 +792,7 @@ export function resolveTabSoundFontPresets(
           preDistorted: distPreset.program === 30 || distPreset.program === 29,
         },
       },
+      muted: mutedPreset,
       bass: bassPreset,
       drums: drumPreset,
       isGeneralMidi: true,
@@ -742,6 +805,7 @@ export function resolveTabSoundFontPresets(
       crunch: { preset: fallbackFirst, preDistorted: false },
       distortion: { preset: fallbackFirst, preDistorted: false },
     },
+    muted: mutedByName,
     bass: null,
     drums: null,
     isGeneralMidi: false,

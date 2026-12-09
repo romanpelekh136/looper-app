@@ -232,6 +232,36 @@ async fn write_studio_state(
 }
 
 #[tauri::command]
+async fn read_external_tab_file(source_path: String) -> Result<String, String> {
+    tabs::read_external_tab_file_at_path(Path::new(&source_path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn read_external_binary_file(source_path: String) -> Result<Vec<u8>, String> {
+    tabs::read_external_binary_file_at_path(Path::new(&source_path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_tab_project(
+    state: State<'_, AppState>,
+    tab_id: String,
+    raw_json: String,
+) -> Result<tabs::TabFileSummary, String> {
+    let _guard = state.storage_lock.lock().await;
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let tabs_dir = resolve_current_tabs_dir(&data_dir)?;
+    tabs::save_tab_project_in_dir(&tabs_dir, &tab_id, &raw_json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_tab_project(state: State<'_, AppState>, file_name: String) -> Result<(), String> {
+    let _guard = state.storage_lock.lock().await;
+    let data_dir = storage::app_data_dir().map_err(|e| e.to_string())?;
+    let tabs_dir = resolve_current_tabs_dir(&data_dir)?;
+    tabs::delete_tab_project_in_dir(&tabs_dir, &file_name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn render_practice_audio(
     state: State<'_, AppState>,
     source: audio_render::AudioSourceKind,
@@ -352,6 +382,10 @@ pub fn run() {
             read_tab_project,
             read_studio_state,
             write_studio_state,
+            read_external_tab_file,
+            read_external_binary_file,
+            save_tab_project,
+            delete_tab_project,
             render_practice_audio,
             get_audio_overview,
             get_waveform_window,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseSoundFont2,
   resolveTabSoundFontPresets,
+  selectRoundRobinZones,
   selectZoneForNote,
   selectZonesForNote,
 } from '../sf2';
@@ -230,6 +231,41 @@ describe('SoundFont2 RIFF parser', () => {
     expect(resolved.drums?.bank).toBe(128);
   });
 
+  it('detects muted guitar preset and alternates round-robin neighbor samples', () => {
+    const buf = buildSyntheticSf2(
+      [
+        { name: 'Clean Guitar', bank: 0, program: 27, keyLo: 50, keyHi: 60 },
+        { name: 'Muted Guitar', bank: 0, program: 28, keyLo: 40, keyHi: 70 },
+        { name: 'Overdrive', bank: 0, program: 29, keyLo: 61, keyHi: 72 },
+      ],
+      'RRTest',
+    );
+    const sf = parseSoundFont2(buf);
+    const resolved = resolveTabSoundFontPresets(sf);
+    expect(resolved.muted?.program).toBe(28);
+
+    // Build a preset with distinct neighbor zones for 59, 60, 61
+    const rrPreset = {
+      name: 'RR',
+      bank: 0,
+      program: 27,
+      zones: [
+        { ...resolved.tones.clean.preset.zones[0], keyLo: 58, keyHi: 59, sampleIndex: 10 },
+        { ...resolved.tones.clean.preset.zones[0], keyLo: 60, keyHi: 60, sampleIndex: 11 },
+        { ...resolved.tones.clean.preset.zones[0], keyLo: 61, keyHi: 62, sampleIndex: 12 },
+      ],
+    };
+    const r0 = selectRoundRobinZones(rrPreset, 60, 100, 0, 1);
+    const r1 = selectRoundRobinZones(rrPreset, 60, 100, 1, 1);
+    const r2 = selectRoundRobinZones(rrPreset, 60, 100, 2, 1);
+    expect(r0.borrowedSemitones).toBe(0);
+    expect(r0.zones[0].sampleIndex).toBe(11);
+    expect(r1.borrowedSemitones).toBe(-1);
+    expect(r1.zones[0].sampleIndex).toBe(10);
+    expect(r2.borrowedSemitones).toBe(1);
+    expect(r2.zones[0].sampleIndex).toBe(12);
+  });
+
   it('parses filter cutoff, decay/sustain envelope, local overrides, and multi-layer selection', () => {
     const sampleFrames = 240;
     const pcmBytes = new Uint8Array(sampleFrames * 2);
@@ -283,13 +319,12 @@ describe('SoundFont2 RIFF parser', () => {
 
     setGen(2, 43, (72 << 8) | 40); // keyRange 40..72
     setGen(3, 36, 1200, true); // decay = 1200tc -> 2.0s
-    setGen(4, 37, 250); // sustain = 250cb -> 10^(-100/20) = 0.01? 10^(-0.4*250/20)=0.01? wait 250*0.4/20=5 -> 1e-5; let's use 50cb -> 0.1
-    setGen(4, 37, 50); // sustain = 50cb -> 10^(-1) = 0.1
+    setGen(4, 37, 200); // sustain = 200cb (20 dB) -> 10^(-20/20) = 0.1
     setGen(5, 53, 0);
 
     setGen(6, 43, (72 << 8) | 40);
-    setGen(7, 38, -1200, true); // overrides global 0 -> -1200tc = 0.5s (not 0 + (-1200) if additive, here result is same, let's verify filterFc overrides 9600 -> 11400!)
-    setGen(8, 8, 11400, true); // overrides global 9600 -> 11400 cents (if additive would clamp at 13500!)
+    setGen(7, 38, -1200, true); // overrides global 0 -> -1200tc = 0.5s
+    setGen(8, 8, 11400, true); // overrides global 9600 -> 11400 cents (~5919 Hz)
     setGen(9, 53, 1);
 
     const shdr = new Uint8Array(3 * 46);
@@ -339,5 +374,106 @@ describe('SoundFont2 RIFF parser', () => {
     // Zone 1 overrode global 9600 -> 11400 cents (~5919 Hz) instead of summing 9600+11400
     expect(zones[1].initialFilterFcHz).toBeCloseTo(8.176 * Math.pow(2, 11400 / 1200), 1);
     expect(zones[1].releaseSec).toBeCloseTo(0.5, 2);
+  });
+
+  it('scales initialAttenuation perceptually (0.04 dB/cB) and handles negative preset offsets', () => {
+    const sampleFrames = 200;
+    const pcmBytes = new Uint8Array(sampleFrames * 2);
+    const phdr = new Uint8Array(2 * 38);
+    const phdrView = new DataView(phdr.buffer);
+    writeAsciiFixed(phdr, 0, 20, 'AttenGuitar');
+    phdrView.setUint16(24, 0, true);
+    writeAsciiFixed(phdr, 38, 20, 'EOP');
+    phdrView.setUint16(38 + 24, 1, true);
+
+    // Preset has 2 gens: initialAttenuation = -60cb (signed), instrument = 0
+    const pbag = new Uint8Array(2 * 4);
+    new DataView(pbag.buffer).setUint16(4, 2, true);
+    const pgen = new Uint8Array(2 * 4);
+    const pgv = new DataView(pgen.buffer);
+    pgv.setUint16(0, 48, true); // initialAttenuation
+    pgv.setInt16(2, -60, true); // -60 cB preset offset
+    pgv.setUint16(4, 41, true); // instrument
+    pgv.setUint16(6, 0, true);
+
+    const inst = new Uint8Array(2 * 22);
+    writeAsciiFixed(inst, 0, 20, 'AttenInst');
+    new DataView(inst.buffer).setUint16(20, 0, true);
+    writeAsciiFixed(inst, 22, 20, 'EOI');
+    new DataView(inst.buffer).setUint16(22 + 20, 2, true);
+
+    const ibag = new Uint8Array(3 * 4);
+    const ibv = new DataView(ibag.buffer);
+    ibv.setUint16(0, 0, true);
+    ibv.setUint16(4, 2, true);
+    ibv.setUint16(8, 4, true);
+
+    const igen = new Uint8Array(4 * 4);
+    const igv = new DataView(igen.buffer);
+    // Zone 0: keyRange 40..59, initialAttenuation = 160 cB -> net 160 + (-60) = 100 cB
+    igv.setUint16(0, 43, true);
+    igv.setUint16(2, (59 << 8) | 40, true);
+    igv.setUint16(4, 48, true);
+    igv.setInt16(6, 160, true);
+    // Wait: need sampleID on zone 0 too; let's use 3 gens per zone!
+    const igen2 = new Uint8Array(6 * 4);
+    const gv = new DataView(igen2.buffer);
+    // Zone 0: 3 gens (keyRange 40..59, initialAttenuation=160, sampleID=0)
+    gv.setUint16(0, 43, true);
+    gv.setUint16(2, (59 << 8) | 40, true);
+    gv.setUint16(4, 48, true);
+    gv.setInt16(6, 160, true);
+    gv.setUint16(8, 53, true);
+    gv.setUint16(10, 0, true);
+    // Zone 1: 3 gens (keyRange 60..80, initialAttenuation=20, sampleID=0) -> net 20 + (-60) = -40 -> clamped 0
+    gv.setUint16(12, 43, true);
+    gv.setUint16(14, (80 << 8) | 60, true);
+    gv.setUint16(16, 48, true);
+    gv.setInt16(18, 20, true);
+    gv.setUint16(20, 53, true);
+    gv.setUint16(22, 0, true);
+
+    ibv.setUint16(0, 0, true);
+    ibv.setUint16(4, 3, true);
+    ibv.setUint16(8, 6, true);
+
+    const shdr = new Uint8Array(2 * 46);
+    const sv = new DataView(shdr.buffer);
+    writeAsciiFixed(shdr, 0, 20, 'S0');
+    sv.setUint32(24, sampleFrames, true);
+    sv.setUint32(36, 44100, true);
+    sv.setUint8(40, 60);
+    sv.setUint16(44, 1, true);
+    writeAsciiFixed(shdr, 46, 20, 'EOS');
+
+    const infoList = makeListChunk('INFO', [makeChunk('INAM', new TextEncoder().encode('AttenTest\0'))]);
+    const sdtaList = makeListChunk('sdta', [makeChunk('smpl', pcmBytes)]);
+    const pdtaList = makeListChunk('pdta', [
+      makeChunk('phdr', phdr),
+      makeChunk('pbag', pbag),
+      makeChunk('pmod', new Uint8Array(10)),
+      makeChunk('pgen', pgen),
+      makeChunk('inst', inst),
+      makeChunk('ibag', ibag),
+      makeChunk('imod', new Uint8Array(10)),
+      makeChunk('igen', igen2),
+      makeChunk('shdr', shdr),
+    ]);
+    const bodyLen = 4 + infoList.length + sdtaList.length + pdtaList.length;
+    const out = new Uint8Array(8 + bodyLen);
+    out.set(makeFourCc('RIFF'), 0);
+    new DataView(out.buffer).setUint32(4, bodyLen, true);
+    out.set(makeFourCc('sfbk'), 8);
+    let pos = 12;
+    for (const chunk of [infoList, sdtaList, pdtaList]) {
+      out.set(chunk, pos);
+      pos += chunk.length;
+    }
+
+    const sf = parseSoundFont2(out.buffer);
+    const zLow = selectZoneForNote(sf.presets[0], 50, 100);
+    const zHigh = selectZoneForNote(sf.presets[0], 64, 100);
+    expect(zLow?.attenuationGain).toBeCloseTo(Math.pow(10, -(100 * 0.04) / 20), 4);
+    expect(zHigh?.attenuationGain).toBeCloseTo(1, 5);
   });
 });

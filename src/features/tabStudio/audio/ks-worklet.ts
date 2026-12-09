@@ -4,6 +4,7 @@ export interface KsPluckMessage {
   freq: number;
   durationSec: number;
   stringNumber?: number;
+  stroke?: 'down' | 'up';
   velocity?: number;
   palmMute?: boolean;
   dead?: boolean;
@@ -20,7 +21,12 @@ export interface KsStopAllMessage {
   type: 'stopAll';
 }
 
-export type KsWorkletMessage = KsPluckMessage | KsStopAllMessage;
+export interface KsChokeAllMessage {
+  type: 'chokeAll';
+  startSample: number;
+}
+
+export type KsWorkletMessage = KsPluckMessage | KsStopAllMessage | KsChokeAllMessage;
 
 export const KS_PROCESSOR_NAME = 'guitar-karplus-strong-processor';
 
@@ -39,13 +45,16 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
         stringNumber: 0,
         buf: new Float32Array(MAX_BUF),
         writeIdx: 0,
-        prevOut: 0,
         lpState: 0,
+        apPrevIn: 0,
+        apPrevOut: 0,
+        dcPrevIn: 0,
+        dcPrevOut: 0,
         ageSamples: 0,
         durationSamples: 0,
         baseFreq: 220,
         feedback: 0.996,
-        dampAlpha: 0.5,
+        dampG: 0.14,
         gain: 0.3,
         fadeOutMult: 1,
         stopping: false,
@@ -54,7 +63,9 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
         bendEndSamples: 0,
         vibrato: false,
         slideRatio: 1,
-        slideStartSamples: 0
+        slideStartSamples: 0,
+        pluckTension: 0,
+        hasTensionDrop: false
       });
     }
     this.pending = [];
@@ -70,7 +81,7 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
         }
         return;
       }
-      if (msg.type === 'pluck') {
+      if (msg.type === 'pluck' || msg.type === 'chokeAll') {
         if (this.pending.length > 256) this.pending.shift();
         this.pending.push(msg);
       }
@@ -90,6 +101,14 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
     return this.voices[oldestIdx];
   }
 
+  chokeActiveVoices() {
+    for (let i = 0; i < MAX_VOICES; i++) {
+      if (this.voices[i].active) {
+        this.voices[i].stopping = true;
+      }
+    }
+  }
+
   triggerVoice(msg) {
     const strNum = Number(msg.stringNumber) || 0;
     if (strNum > 0) {
@@ -101,8 +120,8 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
     }
 
     const freq = Math.max(45, Math.min(2400, Number(msg.freq) || 220));
-    const delayLen = Math.max(4, Math.min(MAX_BUF - 8, sampleRate / freq - 0.5));
-    const initLen = Math.ceil(delayLen) + 4;
+    const baseDelayLen = Math.max(4, Math.min(MAX_BUF - 16, sampleRate / freq));
+    const initLen = Math.min(MAX_BUF - 8, Math.ceil(baseDelayLen) + 6);
     const v = this.allocateVoice();
 
     v.active = true;
@@ -112,8 +131,11 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
     v.ageSamples = 0;
     v.baseFreq = freq;
     v.writeIdx = initLen;
-    v.prevOut = 0;
     v.lpState = 0;
+    v.apPrevIn = 0;
+    v.apPrevOut = 0;
+    v.dcPrevIn = 0;
+    v.dcPrevOut = 0;
 
     const durSec = Math.max(0.08, Number(msg.durationSec) || 0.45);
     v.durationSamples = Math.floor(durSec * sampleRate);
@@ -121,27 +143,40 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
     const vel = Math.max(0.1, Math.min(1.3, Number(msg.velocity) || 0.85));
     v.gain = (msg.accent ? 0.34 : 0.27) * vel;
 
+    // Frequency-compensated decay time constant & string-gauge damping
+    let tauSec = 2.4 + Math.max(0, strNum - 1) * 0.18;
+    let dampG = Math.max(
+      0.04,
+      Math.min(0.32, 0.05 + (95 / freq) * 0.14 + (strNum >= 4 ? 0.04 : 0)),
+    );
+
     if (msg.dead) {
-      v.feedback = 0.86;
-      v.dampAlpha = 0.72;
+      tauSec = 0.045;
+      dampG = 0.68;
     } else if (msg.palmMute) {
-      v.feedback = 0.965;
-      v.dampAlpha = 0.68;
+      tauSec = 0.18;
+      dampG = 0.56;
     } else if (msg.harmonic) {
-      v.feedback = 0.9975;
-      v.dampAlpha = 0.35;
+      tauSec = 3.8;
+      dampG = 0.03;
     } else if (msg.letRing) {
-      v.feedback = 0.9972;
-      v.dampAlpha = 0.45;
-    } else {
-      v.feedback = 0.9958;
-      v.dampAlpha = 0.48;
+      tauSec = 4.2;
+      dampG = Math.max(0.035, dampG * 0.85);
     }
+
+    v.feedback = Math.min(0.9994, Math.exp(-1 / (freq * tauSec)));
+    v.dampG = dampG;
+
+    v.hasTensionDrop = !msg.dead && !msg.harmonic && !msg.palmMute;
+    v.pluckTension = v.hasTensionDrop ? 0.0045 * vel : 0;
 
     const bendSemi = Number(msg.bendSemitones) || 0;
     v.bendRatio = bendSemi !== 0 ? Math.pow(2, bendSemi / 12) : 1;
     v.bendRelease = Boolean(msg.bendRelease);
-    v.bendEndSamples = Math.min(Math.floor(sampleRate * 0.18), Math.floor(v.durationSamples * 0.45));
+    v.bendEndSamples = Math.min(
+      Math.floor(sampleRate * 0.18),
+      Math.floor(v.durationSamples * 0.45),
+    );
 
     v.vibrato = Boolean(msg.vibrato);
 
@@ -149,29 +184,54 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
     v.slideRatio = slideSemi !== 0 ? Math.pow(2, slideSemi / 12) : 1;
     v.slideStartSamples = Math.floor(v.durationSamples * 0.45);
 
-    // Seed buffer with pick-position comb-filtered excitation
+    // Seed buffer with shaped zero-mean excitation + pluck & pickup comb filtering
     const buf = v.buf;
     buf.fill(0);
-    const pickOffset = Math.max(2, Math.floor(delayLen * 0.18));
-    let lp = 0;
     const raw = new Float32Array(initLen);
+    let lp = 0;
+    const bright = msg.accent ? 0.34 : Math.max(0.28, Math.min(0.65, 0.62 - vel * 0.2));
 
     for (let i = 0; i < initLen; i++) {
       if (msg.harmonic) {
-        const phase = (2 * Math.PI * i) / delayLen;
+        const phase = (2 * Math.PI * i) / baseDelayLen;
         raw[i] = Math.sin(phase) * 0.75 + (Math.random() * 2 - 1) * 0.25;
       } else {
         const white = Math.random() * 2 - 1;
-        const bright = msg.accent ? 0.45 : 0.62;
         lp = lp * bright + white * (1 - bright);
-        raw[i] = lp;
+        const bodyPulse = i < 24 ? Math.sin((Math.PI * i) / 24) * 0.28 : 0;
+        raw[i] = lp + bodyPulse;
       }
     }
 
+    const combOut = new Float32Array(initLen);
+    if (msg.harmonic) {
+      for (let i = 0; i < initLen; i++) {
+        combOut[i] = raw[i];
+      }
+    } else {
+      const pluckOffset = Math.max(2, Math.floor(baseDelayLen * 0.23));
+      const pickupRatio = msg.stroke === 'up' ? 0.13 : 0.17;
+      const pickupOffset = Math.max(2, Math.floor(baseDelayLen * pickupRatio));
+      const c1 = new Float32Array(initLen);
+
+      for (let i = 0; i < initLen; i++) {
+        const delayedPluck = i >= pluckOffset ? raw[i - pluckOffset] : 0;
+        c1[i] = raw[i] - delayedPluck * 0.85;
+      }
+      for (let i = 0; i < initLen; i++) {
+        const delayedPickup = i >= pickupOffset ? c1[i - pickupOffset] : 0;
+        combOut[i] = c1[i] - delayedPickup * 0.65;
+      }
+    }
+
+    let mean = 0;
     for (let i = 0; i < initLen; i++) {
-      const delayed = i >= pickOffset ? raw[i - pickOffset] : 0;
-      const sample = msg.harmonic ? raw[i] : (raw[i] - delayed * 0.85);
-      buf[i & MASK] = sample;
+      mean += combOut[i];
+    }
+    mean /= Math.max(1, initLen);
+
+    for (let i = 0; i < initLen; i++) {
+      buf[i & MASK] = combOut[i] - mean;
     }
   }
 
@@ -182,13 +242,21 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
     const right = output[1];
     const frames = left.length;
     const blockStart = currentFrame;
+    const vibDelaySamples = sampleRate * 0.06;
+    const vibRampSamples = sampleRate * 0.14;
+    const tensionWindowSamples = sampleRate * 0.16;
+    const tensionTauSamples = sampleRate * 0.032;
 
     for (let i = 0; i < frames; i++) {
       const sampleIndex = blockStart + i;
 
       while (this.pending.length > 0 && this.pending[0].startSample <= sampleIndex) {
         const nextMsg = this.pending.shift();
-        this.triggerVoice(nextMsg);
+        if (nextMsg.type === 'chokeAll') {
+          this.chokeActiveVoices();
+        } else if (nextMsg.type === 'pluck') {
+          this.triggerVoice(nextMsg);
+        }
       }
 
       let mix = 0;
@@ -199,13 +267,19 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
 
         let instFreq = v.baseFreq;
 
+        if (v.hasTensionDrop && v.ageSamples < tensionWindowSamples) {
+          instFreq *= 1 + v.pluckTension * Math.exp(-v.ageSamples / tensionTauSamples);
+        }
+
         if (v.bendRatio !== 1 && v.bendEndSamples > 0) {
           const p = Math.min(1, v.ageSamples / v.bendEndSamples);
+          const smoothP = p * p * (3 - 2 * p);
           if (v.bendRelease && v.ageSamples > v.bendEndSamples) {
             const relP = Math.min(1, (v.ageSamples - v.bendEndSamples) / v.bendEndSamples);
-            instFreq *= 1 + (v.bendRatio - 1) * (1 - relP);
+            const smoothRel = relP * relP * (3 - 2 * relP);
+            instFreq *= 1 + (v.bendRatio - 1) * (1 - smoothRel);
           } else {
-            instFreq *= 1 + (v.bendRatio - 1) * p;
+            instFreq *= 1 + (v.bendRatio - 1) * smoothP;
           }
         }
 
@@ -215,26 +289,38 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
           instFreq *= 1 + (v.slideRatio - 1) * sp;
         }
 
-        if (v.vibrato && v.ageSamples > sampleRate * 0.08) {
-          const lfo = Math.sin((2 * Math.PI * 5.5 * v.ageSamples) / sampleRate);
-          instFreq *= 1 + 0.008 * lfo;
+        if (v.vibrato && v.ageSamples > vibDelaySamples) {
+          const vibEnv = Math.min(1, (v.ageSamples - vibDelaySamples) / vibRampSamples);
+          const lfo = Math.sin((2 * Math.PI * 5.2 * v.ageSamples) / sampleRate);
+          instFreq *= 1 + 0.0092 * vibEnv * lfo;
         }
 
-        const delayLen = Math.max(4, Math.min(MAX_BUF - 8, sampleRate / instFreq - 0.5));
-        const readPos = v.writeIdx - delayLen;
-        const r0 = Math.floor(readPos);
-        const frac = readPos - r0;
-        const s0 = v.buf[r0 & MASK];
-        const s1 = v.buf[(r0 + 1) & MASK];
-        const delayed = s0 + (s1 - s0) * frac;
+        const lpGroupDelay = v.dampG / (1 - v.dampG);
+        const totalDelay = Math.max(
+          4,
+          Math.min(MAX_BUF - 12, sampleRate / instFreq - lpGroupDelay),
+        );
+        const intDelay = Math.floor(totalDelay - 0.15);
+        const frac = Math.max(0.1, Math.min(1.2, totalDelay - intDelay));
+        const eta = (1 - frac) / (1 + frac);
 
-        // Tuned 1-pole KS loop filter (50/50 avg for normal, warmer for muted/dead)
-        const a = v.dampAlpha;
-        const filtered = a * delayed + (1 - a) * v.prevOut;
-        v.prevOut = delayed;
+        const intSample = v.buf[(v.writeIdx - intDelay) & MASK];
+        const apOut = eta * (intSample - v.apPrevOut) + v.apPrevIn;
+        v.apPrevIn = intSample;
+        v.apPrevOut = apOut;
 
-        const releaseMult = v.ageSamples > v.durationSamples ? 0.986 : v.feedback;
-        v.buf[v.writeIdx & MASK] = filtered * releaseMult;
+        // Frequency- & string-compensated 1-pole loop filter
+        const filtered = (1 - v.dampG) * apOut + v.dampG * v.lpState;
+        v.lpState = filtered;
+
+        // In-loop DC blocker so waveshapers never receive DC offset
+        const dcOut = filtered - v.dcPrevIn + 0.994 * v.dcPrevOut;
+        v.dcPrevIn = filtered;
+        v.dcPrevOut = dcOut;
+
+        const releaseMult =
+          v.ageSamples > v.durationSamples ? Math.min(v.feedback, 0.986) : v.feedback;
+        v.buf[v.writeIdx & MASK] = dcOut * releaseMult;
         v.writeIdx++;
         v.ageSamples++;
 
@@ -242,7 +328,7 @@ class GuitarKarplusStrongProcessor extends AudioWorkletProcessor {
           v.fadeOutMult *= 0.992;
         }
 
-        const outSample = delayed * v.gain * v.fadeOutMult;
+        const outSample = dcOut * v.gain * v.fadeOutMult;
         mix += outSample;
 
         if (

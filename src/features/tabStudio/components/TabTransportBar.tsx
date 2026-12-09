@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import {
+  ArrowLeft,
   AudioWaveform,
   ListMusic,
   PanelLeftClose,
@@ -31,6 +32,7 @@ export interface TabTransportBarProps {
   leftOpen: boolean;
   rightOpen: boolean;
   mixerSlot: ReactNode;
+  onBackToLibrary: () => void;
   onToggleLeft: () => void;
   onToggleRight: () => void;
   onTogglePlay: () => void;
@@ -63,6 +65,7 @@ export function TabTransportBar({
   leftOpen,
   rightOpen,
   mixerSlot,
+  onBackToLibrary,
   onToggleLeft,
   onToggleRight,
   onTogglePlay,
@@ -89,6 +92,19 @@ export function TabTransportBar({
   return (
     <header className="tab-panel tab-transport-header">
       <div className="tab-transport-left">
+        <button
+          type="button"
+          className="micro-btn"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onBackToLibrary();
+          }}
+          title="Back to Tab Studio Library Hub"
+        >
+          <ArrowLeft size={12} />
+          <span>Library</span>
+        </button>
+
         <button
           type="button"
           className={`micro-btn ${leftOpen ? 'is-active' : ''}`}

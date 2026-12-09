@@ -1,6 +1,6 @@
 [package]
 name = "guitar-youtube-looper"
-version = "0.3.0"
+version = "0.4.0"
 description = "Desktop guitar practice looper for YouTube videos"
 authors = ["Guitar Looper"]
 edition = "2021"

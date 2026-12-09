@@ -1,16 +1,17 @@
 import {
+  selectRoundRobinZones,
   selectZoneForNote,
-  selectZonesForNote,
   resolveTabSoundFontPresets,
   type ParsedSoundFont,
   type ResolvedTabSoundFontPresets,
   type Sf2Zone,
 } from '../../../lib/tab/sf2';
-import type { GuitarTone } from '../../../types/tab';
+import type { GuitarTone, StrokeDirection } from '../../../types/tab';
 
 export interface Sf2NoteScheduleOptions {
   velocity: number;
   stringNumber?: number;
+  stroke?: StrokeDirection;
   staccato?: boolean;
   palmMute?: boolean;
   dead?: boolean;
@@ -43,6 +44,8 @@ export class Sf2GuitarSampler {
   private readonly zoneBufferCache = new Map<string, CachedZoneAudio>();
   private readonly activeVoices = new Set<ActiveVoice>();
   private readonly lastVoicesByString = new Map<number, ActiveVoice[]>();
+  private readonly rrStateByString = new Map<number, { lastMidi: number; step: number }>();
+  private pluckCounter = 0;
 
   constructor(sf: ParsedSoundFont) {
     this.sf = sf;
@@ -108,12 +111,18 @@ export class Sf2GuitarSampler {
       return;
     }
     try {
-      v.gain.gain.cancelScheduledValues(atTimeSec);
-      v.gain.gain.setValueAtTime(0.65, atTimeSec);
-      v.gain.gain.linearRampToValueAtTime(0.0001, atTimeSec + 0.007);
-      v.src.stop(atTimeSec + 0.01);
-      v.lfo?.stop(atTimeSec + 0.01);
-      v.stopTimeSec = atTimeSec + 0.01;
+      const gainParam = v.gain.gain as AudioParam & {
+        cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+      };
+      if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+        gainParam.cancelAndHoldAtTime(atTimeSec);
+      } else {
+        gainParam.cancelScheduledValues(atTimeSec);
+      }
+      gainParam.setTargetAtTime(0.0001, atTimeSec, 0.003);
+      v.src.stop(atTimeSec + 0.024);
+      v.lfo?.stop(atTimeSec + 0.024);
+      v.stopTimeSec = atTimeSec + 0.024;
     } catch {
       // ignore if already stopped
     }
@@ -139,8 +148,20 @@ export class Sf2GuitarSampler {
     opts: Sf2NoteScheduleOptions,
   ): void {
     const tonePreset = this.resolved.tones[tone];
-    const midiVel = Math.max(1, Math.min(127, Math.round(opts.velocity * 100)));
-    const zones = selectZonesForNote(tonePreset.preset, midiNote, midiVel, 2);
+    const isUpstroke = opts.stroke === 'up';
+    const effectiveVel = opts.velocity * (isUpstroke ? 0.9 : 1.0);
+    const midiVel = Math.max(1, Math.min(127, Math.round(effectiveVel * 100)));
+
+    let rrStep = 0;
+    if (opts.stringNumber !== undefined) {
+      const prevRr = this.rrStateByString.get(opts.stringNumber);
+      rrStep = prevRr && prevRr.lastMidi === midiNote ? prevRr.step + 1 : 0;
+      this.rrStateByString.set(opts.stringNumber, { lastMidi: midiNote, step: rrStep });
+    }
+
+    const useMutedPreset = Boolean(opts.palmMute && this.resolved.muted);
+    const activePreset = useMutedPreset ? this.resolved.muted! : tonePreset.preset;
+    const { zones } = selectRoundRobinZones(activePreset, midiNote, midiVel, rrStep, 2);
     if (zones.length === 0) return;
 
     // Monophonic string choking so consecutive frets on the same string never bleed like a piano
@@ -156,6 +177,9 @@ export class Sf2GuitarSampler {
 
     const layerMixScale = 1 / Math.sqrt(zones.length);
     const newStringVoices: ActiveVoice[] = [];
+    const pluckSeed = ++this.pluckCounter;
+    // Subtle organic intonation variation (+-1.8 cents) so repeated notes do not phase identically
+    const driftCents = (((pluckSeed * 37) % 19) - 9) * 0.2;
 
     for (const zone of zones) {
       const { buffer: buf, trimFrames } = this.getOrCreateZoneBuffer(ctx, zone);
@@ -180,23 +204,22 @@ export class Sf2GuitarSampler {
         src.loopEnd = adjLoopEnd / sr;
       }
 
-      // Bends and slides via sample-accurate detune
+      // Bends, slides, and subtle organic intonation drift via sample-accurate detune
       const bendCents = (opts.bendSemitones ?? 0) * 100;
       const slideCents = (opts.slideSemitones ?? 0) * 100;
+      src.detune.setValueAtTime(driftCents, startTimeSec);
       if (bendCents !== 0) {
-        src.detune.setValueAtTime(0, startTimeSec);
         const peakT = startTimeSec + Math.min(0.16, sustainSec * 0.45);
-        src.detune.linearRampToValueAtTime(bendCents, peakT);
+        src.detune.linearRampToValueAtTime(driftCents + bendCents, peakT);
         if (opts.bendRelease) {
           src.detune.linearRampToValueAtTime(
-            0,
+            driftCents,
             startTimeSec + Math.min(0.32, sustainSec * 0.85),
           );
         }
       } else if (slideCents !== 0) {
-        src.detune.setValueAtTime(0, startTimeSec);
         src.detune.linearRampToValueAtTime(
-          slideCents,
+          driftCents + slideCents,
           startTimeSec + Math.min(0.22, sustainSec * 0.85),
         );
       }
@@ -217,28 +240,37 @@ export class Sf2GuitarSampler {
 
       // Articulation + SF2 initialFilterFc shaping
       const voiceFilter = ctx.createBiquadFilter();
+      let pmThumpFilter: BiquadFilterNode | null = null;
+
       if (opts.dead) {
         voiceFilter.type = 'bandpass';
         voiceFilter.frequency.setValueAtTime(820, startTimeSec);
         voiceFilter.Q.setValueAtTime(1.4, startTimeSec);
       } else if (opts.palmMute) {
+        pmThumpFilter = ctx.createBiquadFilter();
+        pmThumpFilter.type = 'peaking';
+        pmThumpFilter.frequency.setValueAtTime(170, startTimeSec);
+        pmThumpFilter.Q.setValueAtTime(1.2, startTimeSec);
+        pmThumpFilter.gain.setValueAtTime(4.5, startTimeSec);
+
         voiceFilter.type = 'lowpass';
-        voiceFilter.frequency.setValueAtTime(950, startTimeSec);
-        voiceFilter.Q.setValueAtTime(1.1, startTimeSec);
+        voiceFilter.frequency.setValueAtTime(useMutedPreset ? 2200 : 1150, startTimeSec);
+        voiceFilter.Q.setValueAtTime(1.15, startTimeSec);
       } else if (opts.harmonic) {
         voiceFilter.type = 'highshelf';
         voiceFilter.frequency.setValueAtTime(1800, startTimeSec);
         voiceFilter.gain.setValueAtTime(3.5, startTimeSec);
       } else {
         voiceFilter.type = 'lowpass';
+        const baseCutoff = Math.min(11000, Math.max(800, zone.initialFilterFcHz));
         voiceFilter.frequency.setValueAtTime(
-          Math.min(11000, Math.max(800, zone.initialFilterFcHz)),
+          Math.min(12500, isUpstroke ? baseCutoff * 1.15 : baseCutoff),
           startTimeSec,
         );
       }
 
       const rawLenSec = buf.length / sr;
-      const isNaturalLongSample = rawLenSec >= 2.2;
+      const isNaturalLongSample = rawLenSec >= 0.6;
 
       const effectiveDur = opts.dead
         ? 0.045
@@ -257,15 +289,15 @@ export class Sf2GuitarSampler {
           : opts.staccato
             ? 0.03
             : opts.letRing
-              ? Math.min(0.22, Math.max(0.08, zone.releaseSec * 0.45))
-              : 0.045;
+              ? Math.min(0.25, Math.max(0.08, zone.releaseSec * 0.45))
+              : 0.065;
 
       const attackSec = opts.legato ? 0.01 : Math.min(0.004, zone.attackSec);
       const baseGain =
-        Math.max(0.12, Math.min(1.25, opts.velocity)) *
+        Math.max(0.12, Math.min(1.25, effectiveVel)) *
         zone.attenuationGain *
         layerMixScale *
-        (opts.dead ? 0.52 : opts.palmMute ? 0.85 : 0.78);
+        (opts.dead ? 0.52 : opts.palmMute ? 0.9 : 0.78);
 
       const envGain = ctx.createGain();
       envGain.gain.setValueAtTime(0.0001, startTimeSec);
@@ -277,11 +309,9 @@ export class Sf2GuitarSampler {
       if (opts.palmMute || opts.dead) {
         envGain.gain.exponentialRampToValueAtTime(0.0001, holdEnd + 0.015);
       } else if (isNaturalLongSample && !hasValidLoop) {
-        // Real unlooped recording already decays organically: keep clean gate without organ buzz
         envGain.gain.setValueAtTime(baseGain * 0.96, holdEnd);
         envGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
       } else {
-        // Short looped GM sample: shape plucked guitar decay over note sustain so it never holds flat like an organ
         const decayDur = Math.min(2.2, Math.max(0.45, zone.decaySec));
         const targetSustain = Math.max(0.08, Math.min(0.45, zone.sustainGain)) * baseGain;
         const tDecay = Math.min(holdEnd, startTimeSec + attackSec + decayDur);
@@ -298,7 +328,12 @@ export class Sf2GuitarSampler {
         envGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
       }
 
-      src.connect(voiceFilter);
+      if (pmThumpFilter) {
+        src.connect(pmThumpFilter);
+        pmThumpFilter.connect(voiceFilter);
+      } else {
+        src.connect(voiceFilter);
+      }
       voiceFilter.connect(envGain);
       envGain.connect(destBus);
 
@@ -334,6 +369,7 @@ export class Sf2GuitarSampler {
         }
         try {
           src.disconnect();
+          pmThumpFilter?.disconnect();
           voiceFilter.disconnect();
           envGain.disconnect();
           lfo?.disconnect();
@@ -443,6 +479,7 @@ export class Sf2GuitarSampler {
     const voices = Array.from(this.activeVoices);
     this.activeVoices.clear();
     this.lastVoicesByString.clear();
+    this.rrStateByString.clear();
 
     for (const v of voices) {
       try {

@@ -16,6 +16,7 @@ cache/
 *.m4a
 *.mp3
 *.wav
+!public/ir/*.wav
 *.part
 bin/
 *.exe

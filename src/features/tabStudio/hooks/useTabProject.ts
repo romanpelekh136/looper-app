@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  deleteTabProject,
   listTabProjects,
   readStudioState,
   readTabProject,
+  saveTabProject,
   writeStudioState,
 } from '../../../lib/api';
 import { normalizeTabProject } from '../../../lib/tab/format';
@@ -45,6 +47,9 @@ export interface UseTabProjectResult {
   activeEventIndex: number;
   activeBar: NormalizedTabBar | null;
   selectTabFile: (fileName: string) => void;
+  closeActiveTab: () => void;
+  saveAndOpenTab: (tabId: string, rawJson: string) => Promise<void>;
+  removeTabFile: (fileName: string) => Promise<void>;
   refreshAll: () => Promise<void>;
   setSelectedBars: (bars: number[], focusBar?: number, focusEvent?: number) => void;
   toggleBarSelection: (barNumber: number, shiftKey?: boolean) => void;
@@ -250,8 +255,7 @@ export function useTabProject({
           ? res.items.find((i) => i.fileName === currentName)
           : undefined;
 
-        const targetItem = stillExists ?? res.items[0];
-        if (!targetItem) {
+        if (!stillExists) {
           setActiveFileName(null);
           setRawProject(null);
           setStudioState(null);
@@ -264,18 +268,15 @@ export function useTabProject({
           return;
         }
 
-        const switching = targetItem.fileName !== currentName;
-        setActiveFileName(targetItem.fileName);
-
         const fileChanged =
           lastModifiedRef.current === null ||
-          lastModifiedRef.current !== targetItem.modifiedMs;
+          lastModifiedRef.current !== stillExists.modifiedMs;
 
-        if (switching || forceReloadActive || fileChanged) {
+        if (forceReloadActive || fileChanged) {
           await loadTabFile(
-            targetItem.fileName,
-            !switching,
-            targetItem.modifiedMs,
+            stillExists.fileName,
+            true,
+            stillExists.modifiedMs,
           );
         }
       } catch (err) {
@@ -327,6 +328,46 @@ export function useTabProject({
       void loadTabFile(fileName, false, summary?.modifiedMs);
     },
     [tabList, loadTabFile],
+  );
+
+  const closeActiveTab = useCallback(() => {
+    setActiveFileName(null);
+    setRawProject(null);
+    setStudioState(null);
+    setValidationResult(null);
+    setLoadError(null);
+    setSelectedBarsState([]);
+    setActiveBarNumber(null);
+    setActiveEventIndex(0);
+    lastLoadedTabIdRef.current = null;
+    lastModifiedRef.current = null;
+  }, []);
+
+  const saveAndOpenTab = useCallback(
+    async (tabId: string, rawJson: string) => {
+      if (!inTauri) return;
+      const summary = await saveTabProject(tabId, rawJson);
+      const res = await listTabProjects();
+      setTabsDir(res.tabsDir);
+      setTabList(res.items);
+      setActiveFileName(summary.fileName);
+      await loadTabFile(summary.fileName, false, summary.modifiedMs);
+    },
+    [inTauri, loadTabFile],
+  );
+
+  const removeTabFile = useCallback(
+    async (fileName: string) => {
+      if (!inTauri) return;
+      await deleteTabProject(fileName);
+      if (activeFileRef.current === fileName) {
+        closeActiveTab();
+      }
+      const res = await listTabProjects();
+      setTabsDir(res.tabsDir);
+      setTabList(res.items);
+    },
+    [inTauri, closeActiveTab],
   );
 
   const setSelectedBars = useCallback(
@@ -528,6 +569,9 @@ export function useTabProject({
     activeEventIndex,
     activeBar,
     selectTabFile,
+    closeActiveTab,
+    saveAndOpenTab,
+    removeTabFile,
     refreshAll: handleManualRefresh,
     setSelectedBars,
     toggleBarSelection,

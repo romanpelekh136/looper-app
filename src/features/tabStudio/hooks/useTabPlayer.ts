@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import {
   buildCycleTimeline,
   clampSpeed,
+  findEventCycleOffsetSec,
+  locateCyclePosition,
   type CycleTimeline,
 } from '../../../lib/tab/timeline';
 import type {
@@ -38,6 +40,7 @@ export interface UseTabPlayerResult {
   isRawPreviewPlaying: boolean;
   rawPreviewTimeSec: number | null;
   playBeatIndex: number | null;
+  playheadCycleSec: number;
   playheadTrackTimeRef: MutableRefObject<number | null>;
   speed: number;
   mixer: StudioMixerState;
@@ -48,9 +51,11 @@ export interface UseTabPlayerResult {
   soundfontStatus: SoundFontLoadStatus;
   soundfontLabel: string | null;
   soundfontError: string | null;
-  play: () => Promise<void>;
+  play: (overrideOffsetSec?: number) => Promise<void>;
   stop: () => void;
   togglePlay: () => void;
+  seekToSec: (offsetSec: number) => void;
+  seekToBarEvent: (barNumber: number, eventIndex?: number) => void;
   startRawPreview: (startSec: number) => Promise<void>;
   stopRawPreview: () => void;
   auditionEvent: (bar: NormalizedTabBar, eventIndex: number) => void;
@@ -83,11 +88,14 @@ export function useTabPlayer({
   const playReqSeqRef = useRef(0);
   const isPlayingRef = useRef(false);
   const playheadTrackTimeRef = useRef<number | null>(null);
+  const startOffsetSecRef = useRef(0);
+  const activeBackingRef = useRef<{ key: string; backing: BackingBufferInfo | null } | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isRawPreviewPlaying, setIsRawPreviewPlaying] = useState(false);
   const [rawPreviewTimeSec, setRawPreviewTimeSec] = useState<number | null>(null);
   const [playBeatIndex, setPlayBeatIndex] = useState<number | null>(null);
+  const [playheadCycleSec, setPlayheadCycleSec] = useState(0);
   const [speed, setSpeedState] = useState(1.0);
   const [mixer, setMixer] = useState<StudioMixerState>(DEFAULT_MIXER);
   const [isRenderingTrack, setIsRenderingTrack] = useState(false);
@@ -124,10 +132,13 @@ export function useTabPlayer({
 
     engineRef.current?.stop();
     playheadTrackTimeRef.current = null;
+    startOffsetSecRef.current = 0;
+    activeBackingRef.current = null;
     setIsPlaying(false);
     setIsRawPreviewPlaying(false);
     setRawPreviewTimeSec(null);
     setPlayBeatIndex(null);
+    setPlayheadCycleSec(0);
     setTrackError(null);
     setTrackStatusText(null);
 
@@ -158,6 +169,24 @@ export function useTabPlayer({
       studioState?.bpmOverride,
     );
   }, [project, selectedBars, speed, studioState?.syncPoints, studioState?.bpmOverride]);
+
+  const barsKey = selectedBars.join(',');
+  useEffect(() => {
+    startOffsetSecRef.current = 0;
+    setPlayheadCycleSec(0);
+  }, [barsKey]);
+
+  const restartKey = useMemo(() => {
+    if (!timeline) return '';
+    return JSON.stringify({
+      bars: timeline.bars.map((b) => b.bar.number),
+      speed: timeline.speed,
+      region: timeline.renderRegion,
+      sync: studioState?.syncPoints ?? [],
+      bpm: studioState?.bpmOverride ?? null,
+      src: audioSource,
+    });
+  }, [timeline, studioState?.syncPoints, studioState?.bpmOverride, audioSource]);
 
   const stop = useCallback(() => {
     playReqSeqRef.current += 1;
@@ -299,38 +328,63 @@ export function useTabPlayer({
     [audioSource, inTauri, renderRegionAudio, getEngine],
   );
 
-  const play = useCallback(async () => {
-    if (!project || !timeline || timeline.bars.length === 0) return;
+  const play = useCallback(
+    async (overrideOffsetSec?: number) => {
+      if (!project || !timeline || timeline.bars.length === 0) return;
 
-    const seq = ++playReqSeqRef.current;
-    const engine = getEngine();
-    engine.stop();
-    setIsRawPreviewPlaying(false);
-    engine.setMixer(mixer, Boolean(audioSource));
-
-    const backing = await resolveBackingBuffer(timeline, seq);
-    if (seq !== playReqSeqRef.current) return;
-
-    await engine.start(timeline, project, backing, (pos) => {
-      playheadTrackTimeRef.current = pos.trackTimeSec;
-      setPlayBeatIndex(pos.beatIndex);
-      onPlayheadTick(pos.barNumber, pos.eventIndex, pos.beatIndex);
-    });
-
-    if (seq !== playReqSeqRef.current) {
+      const seq = ++playReqSeqRef.current;
+      const engine = getEngine();
       engine.stop();
-      return;
-    }
-    setIsPlaying(true);
-  }, [
-    project,
-    timeline,
-    getEngine,
-    mixer,
-    audioSource,
-    resolveBackingBuffer,
-    onPlayheadTick,
-  ]);
+      setIsRawPreviewPlaying(false);
+      engine.setMixer(mixer, Boolean(audioSource));
+
+      const rawOffset =
+        overrideOffsetSec !== undefined ? overrideOffsetSec : startOffsetSecRef.current;
+      const targetOffset =
+        timeline.totalRealSec > 0
+          ? Math.max(0, Math.min(timeline.totalRealSec - 0.001, rawOffset))
+          : 0;
+
+      let backing: BackingBufferInfo | null;
+      if (activeBackingRef.current && activeBackingRef.current.key === restartKey) {
+        backing = activeBackingRef.current.backing;
+      } else {
+        backing = await resolveBackingBuffer(timeline, seq);
+        if (seq !== playReqSeqRef.current) return;
+        activeBackingRef.current = { key: restartKey, backing };
+      }
+
+      await engine.start(
+        timeline,
+        project,
+        backing,
+        (pos) => {
+          startOffsetSecRef.current = pos.cycleElapsedSec;
+          setPlayheadCycleSec(pos.cycleElapsedSec);
+          playheadTrackTimeRef.current = pos.trackTimeSec;
+          setPlayBeatIndex(pos.beatIndex);
+          onPlayheadTick(pos.barNumber, pos.eventIndex, pos.beatIndex);
+        },
+        targetOffset,
+      );
+
+      if (seq !== playReqSeqRef.current) {
+        engine.stop();
+        return;
+      }
+      setIsPlaying(true);
+    },
+    [
+      project,
+      timeline,
+      restartKey,
+      getEngine,
+      mixer,
+      audioSource,
+      resolveBackingBuffer,
+      onPlayheadTick,
+    ],
+  );
 
   const togglePlay = useCallback(() => {
     if (isPlayingRef.current || isRenderingTrack) {
@@ -340,19 +394,39 @@ export function useTabPlayer({
     }
   }, [stop, play, isRenderingTrack]);
 
-  // Restart seamlessly if user changes selection, speed, or sync points while playing
-  const restartKey = useMemo(() => {
-    if (!timeline) return '';
-    return JSON.stringify({
-      bars: timeline.bars.map((b) => b.bar.number),
-      speed: timeline.speed,
-      region: timeline.renderRegion,
-      sync: studioState?.syncPoints ?? [],
-      bpm: studioState?.bpmOverride ?? null,
-      src: audioSource,
-    });
-  }, [timeline, studioState?.syncPoints, studioState?.bpmOverride, audioSource]);
+  const seekToSec = useCallback(
+    (offsetSec: number) => {
+      if (!timeline || timeline.totalRealSec <= 0) return;
+      const clamped = Math.max(
+        0,
+        Math.min(timeline.totalRealSec - 0.001, offsetSec),
+      );
+      startOffsetSecRef.current = clamped;
+      setPlayheadCycleSec(clamped);
+      const pos = locateCyclePosition(timeline, clamped);
+      if (pos) {
+        playheadTrackTimeRef.current = pos.trackTimeSec;
+        setPlayBeatIndex(pos.beatIndex);
+        onPlayheadTick(pos.barNumber, pos.eventIndex, pos.beatIndex);
+      }
+      if (isPlayingRef.current) {
+        void play(clamped);
+      }
+    },
+    [timeline, onPlayheadTick, play],
+  );
 
+  const seekToBarEvent = useCallback(
+    (barNumber: number, eventIndex = 0) => {
+      if (!timeline) return;
+      const offset = findEventCycleOffsetSec(timeline, barNumber, eventIndex);
+      if (offset === null) return;
+      seekToSec(offset);
+    },
+    [timeline, seekToSec],
+  );
+
+  // Restart seamlessly if user changes selection, speed, or sync points while playing
   const prevRestartKeyRef = useRef(restartKey);
   useEffect(() => {
     if (prevRestartKeyRef.current === restartKey) return;
@@ -435,6 +509,7 @@ export function useTabPlayer({
     isRawPreviewPlaying,
     rawPreviewTimeSec,
     playBeatIndex,
+    playheadCycleSec,
     playheadTrackTimeRef,
     speed,
     mixer,
@@ -448,6 +523,8 @@ export function useTabPlayer({
     play,
     stop,
     togglePlay,
+    seekToSec,
+    seekToBarEvent,
     startRawPreview,
     stopRawPreview,
     auditionEvent,

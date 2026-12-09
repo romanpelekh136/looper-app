@@ -24,6 +24,7 @@ import type {
   SoundFontEntry,
   SoundFontListResponse,
   StudioState,
+  TabFileSummary,
   TabProjectFileResponse,
   TabProjectListResponse,
   WaveformWindowData,
@@ -156,6 +157,57 @@ export async function writeStudioState(
   studioState: StudioState,
 ): Promise<void> {
   return invoke<void>('write_studio_state', { tabId, studioState });
+}
+
+export async function pickTabFile(): Promise<string | null> {
+  const selected = await open({
+    title: 'Import Tab Studio File (.tab.json)',
+    directory: false,
+    multiple: false,
+    filters: [{ name: 'Tab Studio JSON', extensions: ['json'] }],
+  });
+  if (Array.isArray(selected)) {
+    return selected[0] ?? null;
+  }
+  return selected ?? null;
+}
+
+export async function readExternalTabFile(sourcePath: string): Promise<string> {
+  return invoke<string>('read_external_tab_file', { sourcePath });
+}
+
+export async function pickGuitarProFile(): Promise<string | null> {
+  const selected = await open({
+    title: 'Select Guitar Pro or MusicXML File',
+    directory: false,
+    multiple: false,
+    filters: [
+      {
+        name: 'Guitar Pro / MusicXML',
+        extensions: ['gp3', 'gp4', 'gp5', 'gpx', 'gp', 'xml', 'mxl', 'musicxml'],
+      },
+    ],
+  });
+  if (Array.isArray(selected)) {
+    return selected[0] ?? null;
+  }
+  return selected ?? null;
+}
+
+export async function readExternalBinaryFile(sourcePath: string): Promise<Uint8Array> {
+  const bytes = await invoke<number[]>('read_external_binary_file', { sourcePath });
+  return new Uint8Array(bytes);
+}
+
+export async function saveTabProject(
+  tabId: string,
+  rawJson: string,
+): Promise<TabFileSummary> {
+  return invoke<TabFileSummary>('save_tab_project', { tabId, rawJson });
+}
+
+export async function deleteTabProject(fileName: string): Promise<void> {
+  return invoke<void>('delete_tab_project', { fileName });
 }
 
 export async function pickTabsFolder(): Promise<string | null> {

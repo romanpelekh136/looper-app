@@ -288,11 +288,13 @@ export interface NormalizedTabProject {
   source?: TabSource;
 }
 
-export interface HitCardSingleNote {
+export interface HitCardNote {
   stringNum: number;
   stringPitch: string;
   fretText: string;
 }
+
+export type HitCardSingleNote = HitCardNote;
 
 export interface HitCard {
   eventIndex: number;
@@ -307,6 +309,8 @@ export interface HitCard {
   label: string;
   chordName?: string;
   fretsSummary: string;
+  stringsSummary: string;
+  notes: HitCardNote[];
   singleNote?: HitCardSingleNote;
   isSustained: boolean;
   hasBend: boolean;

@@ -50,22 +50,24 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Guitar YouTube Looper v__VERSION__'
           releaseBody: |
-            ## Guitar YouTube Looper v__VERSION__ (Windows x64)
+            ## Guitar YouTube Looper & Tab Studio v__VERSION__ (Windows x64)
 
-            Desktop guitar practice looper for YouTube videos.
+            Desktop guitar practice looper and interactive tablature studio for Windows.
 
-            ### Highlights
-            - Classic early-2000s Windows desktop audio-utility interface with zero layout shift on button toggles
-            - Dedicated right-side Saved Loops table (`# | Name | A - B | Len`) with instant filter and inline rename for managing large loop libraries
-            - Keyboard arrow seeking: `Left` / `Right` (`±1s`), `Shift + Arrow` (`±5s`), `Ctrl + Arrow` (`±0.1s`), and `Space` (`Play / Pause`)
-            - Calm waveform timeline with draggable `A` / `B` markers, magnetic snapping, timeline zoom (`Ctrl + Mouse Wheel`), and floating `Fine-tune` (`±0.1s` / `±0.5s`) and `Speed` popovers
-            - Zero-delay A-B looping (`B -> A`) using dual-video pre-cued ping-pong and local HTTP `206 Partial Content` streaming
-            - YouTube download & offline MP4 (H.264/AAC) cache (`480p` / `720p` / `1080p`) via `yt-dlp` + `ffmpeg`
-            - Pitch-preserving playback speed (`0.25x`–`2.00x`) and built-in Web Audio metronome
-            - Favorites library with search, multiple named loops per song, and JSON Export / Import backup
+            ### Tab Studio Highlights
+            - Interactive horizontal guitar fretboard showing exact finger dots, nut/open strings, capo bar, chord-shape anchor rings, and down/up stroke colors
+            - Proportional Hit Strip cards and horizontal Tablature View with click-to-seek, cycle scrubber bar, and keyboard shortcuts (`Left` / `Right` between bars, `Home` to restart cycle)
+            - Guitar Pro & MusicXML importer (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`, `.xml`, `.mxl`) with a 1-Guitar Arrangement Combiner (Lead + Rhythm) and interactive bar/section toggles
+            - Built-in Library Hub with demo riff (`Midnight Drive`), Web AI prompt builder, live JSON rhythm validator, and SoundFont2 (`.sf2`) + Karplus-Strong + 12AX7 tube amp & cabinet IR sound engine
+            - Zoomable waveform audio sync overlay with 2-point BPM alignment, beat tapping, and `40%`–`100%` pitch-preserving backing audio
+
+            ### Looper Highlights
+            - Zero-delay A-B looping (`B -> A`) on a waveform timeline with draggable `A` / `B` markers, magnetic snapping, zoom (`Ctrl + Wheel`), and floating `Fine-tune` & `Speed` controls
+            - YouTube download & offline MP4 cache (`480p` / `720p` / `1080p`) via `yt-dlp` + `ffmpeg` streamed over local HTTP `206` Byte-Range
+            - Pitch-preserving speed (`0.25x`–`2.00x`), built-in metronome, favorites library, saved loops table, and JSON backup
 
             ### Notes
-            - **FFmpeg** should be available in `PATH` or placed in `%APPDATA%\GuitarLooper\bin\` for merging high-quality YouTube streams.
+            - **FFmpeg** should be available in `PATH` or placed in `%APPDATA%\GuitarLooper\bin\` for merging high-quality YouTube streams and rendering Tab Studio backing tracks.
             - Unsigned Windows binaries may trigger a Windows SmartScreen prompt on first launch (*More info -> Run anyway*).
           releaseDraft: false
           prerelease: false

@@ -6,6 +6,7 @@ import {
   buildCycleTimeline,
   clampSpeed,
   computeBarTrackSpans,
+  findEventCycleOffsetSec,
   locateCyclePosition,
   resolveRootBassFreq,
 } from '../timeline';
@@ -163,14 +164,21 @@ describe('buildCycleTimeline and locateCyclePosition', () => {
       cycleBarIndex: 1,
       eventIndex: 0,
       beatIndex: 1,
+      cycleElapsedSec: 5.5,
     });
     expect(locateCyclePosition(timeline, 5.5)?.trackTimeSec).toBeCloseTo(146.75, 4);
     expect(locateCyclePosition(timeline, 12.5)).toMatchObject({
       barNumber: 53,
       cycleBarIndex: 0,
       eventIndex: 0,
+      cycleElapsedSec: 0.5,
     });
     expect(locateCyclePosition(timeline, 12.5)?.trackTimeSec).toBeCloseTo(144.25, 4);
+
+    // Seeking offset lookup for bars & events in cycle
+    expect(findEventCycleOffsetSec(timeline, 53, 1)).toBeCloseTo(2.0, 5);
+    expect(findEventCycleOffsetSec(timeline, 54, 99)).toBeCloseTo(4.0, 5);
+    expect(findEventCycleOffsetSec(timeline, 55, 0)).toBeNull();
 
     // Root bass frequency falls in bass register [50, 135] Hz
     const bass = resolveRootBassFreq(norm.bars[1], STANDARD_TUNING, 0);
@@ -181,5 +189,46 @@ describe('buildCycleTimeline and locateCyclePosition', () => {
       82.41,
       2,
     );
+  });
+
+  it('preserves bar musical durations when a late single sync point extrapolates early bars before 0s', () => {
+    const project: TabProject = {
+      schemaVersion: 1,
+      id: 'late-sync-intro',
+      title: 'Late Sync Intro',
+      artist: 'Tester',
+      track: { name: 'Rhythm', tone: 'crunch' },
+      tuning: [...STANDARD_TUNING],
+      tempo: 88,
+      timeSignature: [4, 4],
+      bars: Array.from({ length: 55 }, (_, i) => ({
+        number: i + 1,
+        events: [{ dur: 1, notes: [{ s: 3, f: 2 }] }],
+      })),
+    };
+    const norm = normalizeTabProject(project);
+    const nominalBarSec = (60 / 88) * 4; // ~2.72727s
+    const lateAnchor = [{ bar: 50, timeSec: 102.912 }];
+
+    const spans = computeBarTrackSpans(norm.bars, lateAnchor);
+    for (let i = 0; i < 12; i++) {
+      expect(spans[i].trackDurationSec).toBeCloseTo(nominalBarSec, 4);
+      expect(spans[i].effectiveBpm).toBeCloseTo(88, 2);
+    }
+
+    // Intro (bars 1..12) should play at full ~32.73s duration, not compressed to 12 * 0.05s
+    const introSelection = Array.from({ length: 12 }, (_, i) => i + 1);
+    const introTl = buildCycleTimeline(norm.bars, introSelection, 1.0, lateAnchor);
+    expect(introTl.totalRealSec).toBeCloseTo(12 * nominalBarSec, 3);
+    // All of bars 1..10 lie entirely before 0s -> renderRegion is null
+    const earlySelection = Array.from({ length: 10 }, (_, i) => i + 1);
+    const earlyTl = buildCycleTimeline(norm.bars, earlySelection, 1.0, lateAnchor);
+    expect(earlyTl.renderRegion).toBeNull();
+
+    // Bars 11..13 cross 0.0s -> renderRegion starts at 0 and ends past bar 13
+    const crossTl = buildCycleTimeline(norm.bars, [11, 12, 13], 1.0, lateAnchor);
+    expect(crossTl.renderRegion).not.toBeNull();
+    expect(crossTl.renderRegion?.startSec).toBe(0);
+    expect(crossTl.renderRegion?.endSec).toBeGreaterThan(spans[12].trackEndSec);
   });
 });

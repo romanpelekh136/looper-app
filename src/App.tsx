@@ -671,55 +671,57 @@ export function App() {
   return (
     <div className="studio-shell">
       <header className="top-bar">
-        <div className="top-bar-brand">
-          <Music2 size={16} className="brand-mark" />
-          <span>Guitar Looper</span>
-          {appInfo && <span className="version-tag mono-num">v{appInfo.version}</span>}
-        </div>
+        <div className="top-bar-left">
+          <div className="top-bar-brand">
+            <Music2 size={16} className="brand-mark" />
+            <span>Guitar Looper</span>
+            {appInfo && <span className="version-tag mono-num">v{appInfo.version}</span>}
+          </div>
 
-        <div className="top-tab-switcher" role="tablist" aria-label="Workspace mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'looper'}
-            className={`studio-btn ${activeTab === 'looper' ? 'is-primary' : ''}`}
-            onClick={() => handleSwitchTab('looper')}
-          >
-            Looper
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'tabStudio'}
-            className={`studio-btn ${activeTab === 'tabStudio' ? 'is-primary' : ''}`}
-            onClick={() => handleSwitchTab('tabStudio')}
-          >
-            Tab Studio
-          </button>
-        </div>
-
-        {activeTab === 'looper' ? (
-          <form className="top-url-form" onSubmit={handleLoadUrl}>
-            <Youtube size={15} className="url-yt-icon" />
-            <input
-              type="text"
-              className="top-url-input"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="YouTube URL (watch?v=... or youtu.be/...)"
-              aria-label="YouTube URL"
-            />
+          <div className="top-tab-switcher" role="tablist" aria-label="Workspace mode">
             <button
-              type="submit"
-              className="studio-btn is-primary top-open-btn"
-              disabled={isLoading}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'looper'}
+              className={`studio-btn ${activeTab === 'looper' ? 'is-primary' : ''}`}
+              onClick={() => handleSwitchTab('looper')}
             >
-              {isLoading ? 'Loading…' : 'Open'}
+              Looper
             </button>
-          </form>
-        ) : (
-          <div className="top-bar-spacer" />
-        )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'tabStudio'}
+              className={`studio-btn ${activeTab === 'tabStudio' ? 'is-primary' : ''}`}
+              onClick={() => handleSwitchTab('tabStudio')}
+            >
+              Tab Studio
+            </button>
+          </div>
+        </div>
+
+        <div className="top-bar-center">
+          {activeTab === 'looper' && (
+            <form className="top-url-form" onSubmit={handleLoadUrl}>
+              <Youtube size={15} className="url-yt-icon" />
+              <input
+                type="text"
+                className="top-url-input"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="YouTube URL (watch?v=... or youtu.be/...)"
+                aria-label="YouTube URL"
+              />
+              <button
+                type="submit"
+                className="studio-btn is-primary top-open-btn"
+                disabled={isLoading}
+              >
+                {isLoading ? 'Loading…' : 'Open'}
+              </button>
+            </form>
+          )}
+        </div>
 
         <div className="top-bar-actions">
           <MetronomeControls

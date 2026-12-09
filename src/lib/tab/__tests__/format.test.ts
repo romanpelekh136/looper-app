@@ -175,12 +175,41 @@ describe('buildHitCards', () => {
     expect(bar55Cards[1].isRest).toBe(true);
     expect(bar55Cards[1].label).toBe('Rest');
 
-    // Enriched single-note and sustained fields on Bar 53 (primary shape F: 13-10-10)
+    // Enriched single-note, per-string notes, stringsSummary, and sustained fields on Bar 53 (primary shape F: 13-10-10)
     expect(cards[0].singleNote).toEqual({ stringNum: 3, stringPitch: 'G', fretText: '10' });
+    expect(cards[0].notes).toEqual([{ stringNum: 3, stringPitch: 'G', fretText: '10' }]);
+    expect(cards[0].stringsSummary).toBe('Str 3 (G)');
     expect(cards[0].fretsSummary).toBe('10');
     expect(cards[1].chordName).toBe('F');
     expect(cards[1].fretsSummary).toBe('13-10');
+    expect(cards[1].stringsSummary).toBe('Str 1-2');
+    expect(cards[1].notes).toEqual([
+      { stringNum: 1, stringPitch: 'e', fretText: '13' },
+      { stringNum: 2, stringPitch: 'B', fretText: '10' },
+    ]);
     expect(cards[1].isSustained).toBe(true);
     expect(cards[1].beatIndex).toBe(0);
+
+    expect(bar55Cards[0].stringsSummary).toBe('Str 1-3');
+    expect(bar55Cards[0].notes).toEqual([
+      { stringNum: 1, stringPitch: 'e', fretText: '12' },
+      { stringNum: 2, stringPitch: 'B', fretText: '12' },
+      { stringNum: 3, stringPitch: 'G', fretText: '12' },
+    ]);
+    expect(bar55Cards[1].notes).toEqual([]);
+    expect(bar55Cards[1].stringsSummary).toBe('');
+
+    // Non-contiguous strings summary (e.g. strings 1 and 3)
+    const nonContigProject = makeSampleProject();
+    nonContigProject.bars[0].events = [
+      { dur: 1, shape: 'F', strings: [1, 3], stroke: 'down' },
+    ];
+    const nonContigNorm = normalizeTabProject(nonContigProject);
+    const nonContigCards = buildHitCards(nonContigNorm.bars[0]);
+    expect(nonContigCards[0].stringsSummary).toBe('Str 1,3');
+    expect(nonContigCards[0].notes).toEqual([
+      { stringNum: 1, stringPitch: 'e', fretText: '13' },
+      { stringNum: 3, stringPitch: 'G', fretText: '10' },
+    ]);
   });
 });

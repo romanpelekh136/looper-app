@@ -60,8 +60,24 @@ struct BuiltinPresetSpec {
 
 const BUILTIN_CATALOG: &[BuiltinPresetSpec] = &[
     BuiltinPresetSpec {
+        id: "freepats-fender-direct",
+        name: "Fender Electric Guitar DI - Studio Full (Best for Amp)",
+        file_name: "FreePats-Fender-DI-Full.sf2",
+        size_hint_mb: 63,
+        url: "https://github.com/freepats/electric-guitar-FSBS-direct/releases/download/2022-09-11/EGuitarFSBS-direct-SF2-20220911.7z",
+        archive_kind: ArchiveKind::SevenZip,
+    },
+    BuiltinPresetSpec {
+        id: "freepats-fender-clean-full",
+        name: "Fender Electric Guitar Clean - Full Multi-Velocity",
+        file_name: "FreePats-Fender-Clean-Full.sf2",
+        size_hint_mb: 135,
+        url: "https://github.com/freepats/electric-guitar-FSBS-clean/releases/download/2026-08-07/EGuitarFSBS-clean-SF2-20260807.7z",
+        archive_kind: ArchiveKind::SevenZip,
+    },
+    BuiltinPresetSpec {
         id: "freepats-fender-clean",
-        name: "Fender Electric Guitar (Real Samples)",
+        name: "Fender Electric Guitar (Compact)",
         file_name: "FreePats-Fender-Electric.sf2",
         size_hint_mb: 7,
         url: "https://github.com/freepats/electric-guitar-FSBS-clean/releases/download/2026-08-07/EGuitarFSBS-clean-bridge-small-SF2-20260807.7z",
@@ -549,8 +565,8 @@ mod tests {
         let listed = list_soundfonts_in_dir(&sf_dir, &server, Some("My_Guitar.sf2")).unwrap();
         assert_eq!(listed.installed.len(), 1);
         assert_eq!(listed.active_file_name.as_deref(), Some("My_Guitar.sf2"));
-        assert_eq!(listed.catalog.len(), 2);
-        assert_eq!(listed.catalog[0].id, "freepats-fender-clean");
+        assert_eq!(listed.catalog.len(), 4);
+        assert_eq!(listed.catalog[0].id, "freepats-fender-direct");
         assert!(!listed.catalog[0].installed);
 
         delete_soundfont_in_dir(&sf_dir, "My_Guitar.sf2").unwrap();

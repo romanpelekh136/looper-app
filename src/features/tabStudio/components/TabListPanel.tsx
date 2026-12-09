@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   FileMusic,
   FolderOpen,
+  Plus,
   RefreshCw,
   Search,
 } from 'lucide-react';
@@ -16,6 +17,7 @@ export interface TabListPanelProps {
   activeHasValidationError: boolean;
   isLoading: boolean;
   onSelect: (fileName: string) => void;
+  onOpenAddTab: () => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
 }
@@ -27,6 +29,7 @@ export function TabListPanel({
   activeHasValidationError,
   isLoading,
   onSelect,
+  onOpenAddTab,
   onRefresh,
   onOpenSettings,
 }: TabListPanelProps) {
@@ -43,6 +46,15 @@ export function TabListPanel({
         <span>Tabs</span>
         <div className="tab-pane-header-right">
           <span className="pane-count mono-num">{items.length}</span>
+          <button
+            type="button"
+            className="tab-header-icon-btn"
+            onClick={onOpenAddTab}
+            title="Add tab (.tab.json or AI)"
+            aria-label="Add tab"
+          >
+            <Plus size={11} />
+          </button>
           <button
             type="button"
             className="tab-header-icon-btn"
@@ -77,6 +89,16 @@ export function TabListPanel({
                 ? 'No *.tab.json files found in the tabs folder.'
                 : 'No tabs match your search.'}
             </p>
+            {items.length === 0 && (
+              <button
+                type="button"
+                className="micro-btn is-primary"
+                onClick={onOpenAddTab}
+              >
+                <Plus size={11} />
+                <span>Add Tab</span>
+              </button>
+            )}
           </div>
         ) : (
           filtered.map((item) => {

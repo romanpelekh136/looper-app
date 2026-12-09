@@ -38,8 +38,22 @@ export function SoundFontControl({
   const installed = soundfontList?.installed ?? [];
   const catalog = soundfontList?.catalog ?? [
     {
+      id: 'freepats-fender-direct',
+      name: 'Fender Electric Guitar DI - Studio Full (Best for Amp)',
+      fileName: 'FreePats-Fender-DI-Full.sf2',
+      sizeHintMb: 63,
+      installed: false,
+    },
+    {
+      id: 'freepats-fender-clean-full',
+      name: 'Fender Electric Guitar Clean - Full Multi-Velocity',
+      fileName: 'FreePats-Fender-Clean-Full.sf2',
+      sizeHintMb: 135,
+      installed: false,
+    },
+    {
       id: 'freepats-fender-clean',
-      name: 'Fender Electric Guitar (Real Samples)',
+      name: 'Fender Electric Guitar (Compact)',
       fileName: 'FreePats-Fender-Electric.sf2',
       sizeHintMb: 7,
       installed: false,
@@ -53,11 +67,12 @@ export function SoundFontControl({
     },
   ];
   const uninstalledPresets = catalog.filter((p) => !p.installed);
-  const fenderPreset = catalog.find((p) => p.id === 'freepats-fender-clean');
-  const usingGeneralUserOnly =
-    selectedValue === 'GeneralUser-GS.sf2' &&
-    fenderPreset &&
-    !fenderPreset.installed;
+  const directPreset = catalog.find((p) => p.id === 'freepats-fender-direct');
+  const shouldSuggestStudioDi =
+    directPreset &&
+    !directPreset.installed &&
+    (selectedValue === 'GeneralUser-GS.sf2' ||
+      selectedValue === 'FreePats-Fender-Electric.sf2');
 
   return (
     <div className="tab-sf-control">
@@ -85,19 +100,19 @@ export function SoundFontControl({
           </span>
         )}
         {soundfontStatus === 'ready' && (
-          <span className="is-ready">Active SF2: {soundfontLabel} + Cab IR</span>
+          <span className="is-ready">Active SF2: {soundfontLabel} + Studio Cab IR</span>
         )}
         {soundfontStatus === 'synth' && (
-          <span>Active: Karplus-Strong Synth (download Fender Guitar below)</span>
+          <span>Active: Karplus-Strong Synth (download Studio Fender DI below)</span>
         )}
         {soundfontStatus === 'error' && (
           <span className="is-error">SF2 Error: {soundfontError ?? 'Failed'}</span>
         )}
       </div>
 
-      {usingGeneralUserOnly && (
+      {shouldSuggestStudioDi && (
         <div className="tab-sf-tip">
-          Tip: Get Fender Electric Guitar (~7 MB) for cleaner crunch and distortion guitar tones.
+          Tip: Get Studio Fender DI (~63 MB) for multi-velocity dynamics and authentic tube crunch/distortion.
         </div>
       )}
 
@@ -105,11 +120,15 @@ export function SoundFontControl({
         {uninstalledPresets.map((preset, idx) => {
           const isThisDownloading = isDownloading && downloadingPresetId === preset.id;
           const shortLabel =
-            preset.id === 'freepats-fender-clean'
-              ? `Get Fender Electric Guitar (~${preset.sizeHintMb} MB)`
-              : preset.id === 'generaluser-gs'
-                ? `Get GeneralUser GS (~${preset.sizeHintMb} MB)`
-                : `Get ${preset.name} (~${preset.sizeHintMb} MB)`;
+            preset.id === 'freepats-fender-direct'
+              ? `Get Studio Fender DI (~${preset.sizeHintMb} MB)`
+              : preset.id === 'freepats-fender-clean-full'
+                ? `Get Studio Fender Clean (~${preset.sizeHintMb} MB)`
+                : preset.id === 'freepats-fender-clean'
+                  ? `Get Fender Compact (~${preset.sizeHintMb} MB)`
+                  : preset.id === 'generaluser-gs'
+                    ? `Get GeneralUser GS (~${preset.sizeHintMb} MB)`
+                    : `Get ${preset.name} (~${preset.sizeHintMb} MB)`;
 
           return (
             <button

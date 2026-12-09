@@ -6,6 +6,8 @@ use std::time::UNIX_EPOCH;
 
 const TAB_EXT: &str = ".tab.json";
 const STUDIO_EXT: &str = ".studio.json";
+const MAX_TAB_FILE_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_GP_FILE_BYTES: u64 = 15 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +109,69 @@ fn modified_ms_for(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn summarize_tab_file(tabs_dir: &Path, path: &Path, file_name: &str) -> TabFileSummary {
+    let id = file_name
+        .strip_suffix(TAB_EXT)
+        .unwrap_or(file_name)
+        .to_string();
+    let studio_path = tabs_dir.join(format!("{id}{STUDIO_EXT}"));
+    let has_studio_state = studio_path.is_file();
+    let modified_ms = modified_ms_for(path);
+    let file_path = path.to_string_lossy().into_owned();
+
+    let mut summary = TabFileSummary {
+        id,
+        file_name: file_name.to_string(),
+        file_path,
+        title: None,
+        artist: None,
+        track_name: None,
+        bar_count: None,
+        tempo: None,
+        parse_error: None,
+        has_studio_state,
+        modified_ms,
+    };
+
+    match fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(val) => {
+                if let Some(obj) = val.as_object() {
+                    summary.title = obj
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    summary.artist = obj
+                        .get("artist")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    summary.track_name = obj
+                        .get("track")
+                        .and_then(|v| v.as_object())
+                        .and_then(|t| t.get("name"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    summary.bar_count = obj
+                        .get("bars")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.len());
+                    summary.tempo = obj.get("tempo").and_then(|v| v.as_f64());
+                } else {
+                    summary.parse_error = Some("Root JSON value must be an object".to_string());
+                }
+            }
+            Err(err) => {
+                summary.parse_error = Some(format!("Invalid JSON: {err}"));
+            }
+        },
+        Err(err) => {
+            summary.parse_error = Some(format!("Could not read file: {err}"));
+        }
+    }
+
+    summary
+}
+
 pub fn list_tab_projects_in_dir(tabs_dir: &Path) -> Result<TabProjectListResponse, StorageError> {
     let dir_str = tabs_dir.to_string_lossy().into_owned();
     if !tabs_dir.exists() {
@@ -130,66 +195,7 @@ pub fn list_tab_projects_in_dir(tabs_dir: &Path) -> Result<TabProjectListRespons
             continue;
         }
 
-        let id = file_name
-            .strip_suffix(TAB_EXT)
-            .unwrap_or(file_name)
-            .to_string();
-        let studio_path = tabs_dir.join(format!("{id}{STUDIO_EXT}"));
-        let has_studio_state = studio_path.is_file();
-        let modified_ms = modified_ms_for(&path);
-        let file_path = path.to_string_lossy().into_owned();
-
-        let mut summary = TabFileSummary {
-            id,
-            file_name: file_name.to_string(),
-            file_path,
-            title: None,
-            artist: None,
-            track_name: None,
-            bar_count: None,
-            tempo: None,
-            parse_error: None,
-            has_studio_state,
-            modified_ms,
-        };
-
-        match fs::read_to_string(&path) {
-            Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
-                Ok(val) => {
-                    if let Some(obj) = val.as_object() {
-                        summary.title = obj
-                            .get("title")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        summary.artist = obj
-                            .get("artist")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        summary.track_name = obj
-                            .get("track")
-                            .and_then(|v| v.as_object())
-                            .and_then(|t| t.get("name"))
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        summary.bar_count = obj
-                            .get("bars")
-                            .and_then(|v| v.as_array())
-                            .map(|a| a.len());
-                        summary.tempo = obj.get("tempo").and_then(|v| v.as_f64());
-                    } else {
-                        summary.parse_error = Some("Root JSON value must be an object".to_string());
-                    }
-                }
-                Err(err) => {
-                    summary.parse_error = Some(format!("Invalid JSON: {err}"));
-                }
-            },
-            Err(err) => {
-                summary.parse_error = Some(format!("Could not read file: {err}"));
-            }
-        }
-
-        items.push(summary);
+        items.push(summarize_tab_file(tabs_dir, &path, file_name));
     }
 
     items.sort_by(|a, b| {
@@ -273,6 +279,92 @@ pub fn write_studio_state_in_dir(
     fs::create_dir_all(tabs_dir)?;
     let path = tabs_dir.join(format!("{tab_id}{STUDIO_EXT}"));
     storage::atomic_write_json(&path, state)
+}
+
+pub fn read_external_tab_file_at_path(source_path: &Path) -> Result<String, StorageError> {
+    if !source_path.is_file() {
+        return Err(StorageError::InvalidBackup(format!(
+            "Tab file does not exist: {}",
+            source_path.display()
+        )));
+    }
+
+    let meta = fs::metadata(source_path)?;
+    if meta.len() > MAX_TAB_FILE_BYTES {
+        return Err(StorageError::InvalidBackup(format!(
+            "Tab file exceeds 5 MB size limit ({} bytes)",
+            meta.len()
+        )));
+    }
+
+    Ok(fs::read_to_string(source_path)?)
+}
+
+pub fn read_external_binary_file_at_path(source_path: &Path) -> Result<Vec<u8>, StorageError> {
+    if !source_path.is_file() {
+        return Err(StorageError::InvalidBackup(format!(
+            "File does not exist: {}",
+            source_path.display()
+        )));
+    }
+
+    let meta = fs::metadata(source_path)?;
+    if meta.len() > MAX_GP_FILE_BYTES {
+        return Err(StorageError::InvalidBackup(format!(
+            "File exceeds 15 MB size limit ({} bytes)",
+            meta.len()
+        )));
+    }
+
+    Ok(fs::read(source_path)?)
+}
+
+pub fn save_tab_project_in_dir(
+    tabs_dir: &Path,
+    tab_id: &str,
+    raw_json: &str,
+) -> Result<TabFileSummary, StorageError> {
+    if !is_valid_tab_id(tab_id) {
+        return Err(StorageError::InvalidBackup(format!(
+            "Invalid tab ID: {tab_id}"
+        )));
+    }
+
+    let val: serde_json::Value = serde_json::from_str(raw_json)?;
+    if !val.is_object() {
+        return Err(StorageError::InvalidBackup(
+            "Root JSON value must be an object".to_string(),
+        ));
+    }
+
+    fs::create_dir_all(tabs_dir)?;
+    let file_name = format!("{tab_id}{TAB_EXT}");
+    let path = tabs_dir.join(&file_name);
+    storage::atomic_write_json(&path, &val)?;
+
+    Ok(summarize_tab_file(tabs_dir, &path, &file_name))
+}
+
+pub fn delete_tab_project_in_dir(tabs_dir: &Path, file_name: &str) -> Result<(), StorageError> {
+    if !is_safe_tab_filename(file_name) {
+        return Err(StorageError::InvalidBackup(format!(
+            "Invalid tab filename: {file_name}"
+        )));
+    }
+
+    let tab_path = tabs_dir.join(file_name);
+    if tab_path.is_file() {
+        fs::remove_file(&tab_path)?;
+    }
+
+    if let Some(stem) = file_name.strip_suffix(TAB_EXT) {
+        let studio_path = tabs_dir.join(format!("{stem}{STUDIO_EXT}"));
+        if studio_path.is_file() {
+            fs::remove_file(&studio_path)?;
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -381,5 +473,72 @@ mod tests {
             .unwrap();
         assert_eq!(loaded, studio);
         assert_eq!(fs::read_to_string(&tab_path).unwrap(), tab_content);
+    }
+
+    #[test]
+    fn saves_reads_and_deletes_tab_project_preserving_and_cleaning_sidecar() {
+        let dir = tempdir().unwrap();
+        let tabs_dir = dir.path().join("tabs");
+        let ext_path = dir.path().join("external-song.tab.json");
+
+        let tab_json = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "external-song",
+            "title": "External Song",
+            "artist": "Test Band",
+            "track": { "name": "Lead Guitar" },
+            "tempo": 120,
+            "bars": [{ "number": 1, "events": [{ "dur": 1, "rest": true }] }]
+        });
+        let raw = serde_json::to_string_pretty(&tab_json).unwrap();
+        fs::write(&ext_path, &raw).unwrap();
+
+        let read_back = read_external_tab_file_at_path(&ext_path).unwrap();
+        assert_eq!(read_back, raw);
+
+        // Save initial tab and write studio state sidecar
+        let summary = save_tab_project_in_dir(&tabs_dir, "external-song", &read_back).unwrap();
+        assert_eq!(summary.id, "external-song");
+        assert_eq!(summary.file_name, "external-song.tab.json");
+        assert_eq!(summary.title.as_deref(), Some("External Song"));
+        assert!(!summary.has_studio_state);
+
+        let studio = serde_json::json!({
+            "schemaVersion": 1,
+            "tabId": "external-song",
+            "syncPoints": [{ "bar": 1, "timeSec": 4.2 }]
+        });
+        write_studio_state_in_dir(&tabs_dir, "external-song", &studio).unwrap();
+
+        // Saving updated tab must NOT overwrite .studio.json
+        let summary2 = save_tab_project_in_dir(&tabs_dir, "external-song", &read_back).unwrap();
+        assert!(summary2.has_studio_state);
+        assert_eq!(
+            read_studio_state_in_dir(&tabs_dir, "external-song").unwrap(),
+            Some(studio)
+        );
+
+        // Deleting tab cleans up both .tab.json and .studio.json
+        delete_tab_project_in_dir(&tabs_dir, "external-song.tab.json").unwrap();
+        assert!(!tabs_dir.join("external-song.tab.json").exists());
+        assert!(!tabs_dir.join("external-song.studio.json").exists());
+    }
+
+    #[test]
+    fn rejects_invalid_tab_id_non_object_json_and_missing_external_file() {
+        let dir = tempdir().unwrap();
+        let tabs_dir = dir.path();
+
+        assert!(read_external_tab_file_at_path(&dir.path().join("missing.tab.json")).is_err());
+        assert!(read_external_binary_file_at_path(&dir.path().join("missing.gp3")).is_err());
+        assert!(save_tab_project_in_dir(tabs_dir, "../bad", "{}").is_err());
+        assert!(save_tab_project_in_dir(tabs_dir, "valid-id", "[1, 2, 3]").is_err());
+        assert!(save_tab_project_in_dir(tabs_dir, "valid-id", "{bad json").is_err());
+        assert!(delete_tab_project_in_dir(tabs_dir, "../bad.tab.json").is_err());
+
+        let bin_path = dir.path().join("sample.gp5");
+        let payload = vec![0x46, 0x49, 0x43, 0x48, 0x00, 0x01];
+        fs::write(&bin_path, &payload).unwrap();
+        assert_eq!(read_external_binary_file_at_path(&bin_path).unwrap(), payload);
     }
 }
